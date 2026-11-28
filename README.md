@@ -3,8 +3,11 @@
 > [!NOTE]
 > This project uses LLMs.
 
+
 ## Overview
 baremetal-qemu-on-3ds is a project that implements qemu machine emulators on (new) 3DS family.
+
+<img width="25%" alt="Windows 2000 setup is running on New 3DS XL" src="https://github.com/user-attachments/assets/a3ec86b9-5e1f-4f2f-8418-babca00aea54" />
 
 ## Ported emulators
 
@@ -18,6 +21,7 @@ baremetal-qemu-on-3ds is a project that implements qemu machine emulators on (ne
 Use [ctr-uefi](https://github.com/syunnPC/ctr-uefi) and [ctrboot](https://github.com/syunnPC/ctrboot) to boot the QEMU ELF with `QEMU.CFG` at the SD card root.
 
 ## Limitations
+
 - Some features are not implemented yet (e.g. MTTCG, inter-core TCG cache sync, SD card paging for RISC-V)
 - Performance will be extremely poor
 
