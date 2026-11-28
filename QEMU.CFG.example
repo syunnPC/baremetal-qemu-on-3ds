@@ -1,0 +1,9 @@
+# PC boot profile. Replace each <...> with a value for your QEMU build and SD card.
+# Use the same value for <DISK_ID> in both lines and paths rooted at the SD card.
+-machine <MACHINE_TYPE> -cpu <CPU_MODEL> -accel tcg,thread=single,tb-size=4
+-smp 1 -m 16M -nodefaults -no-user-config
+-display ctrboot,stacked=on -monitor none -serial stdio
+-bios "<BIOS_PATH>"
+-device "<VIDEO_DEVICE_MODEL>,bus=<PCI_BUS>,addr=0x2,vgamem_mb=4,romfile=<VIDEO_ROM_PATH>"
+-drive "if=none,id=<DISK_ID>,format=raw,readonly=on,file=<DISK_IMAGE_PATH>"
+-device <DISK_DEVICE_MODEL>,drive=<DISK_ID>,bootindex=0

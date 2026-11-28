@@ -1,0 +1,556 @@
+--- a/util/osdep.c
++++ b/util/osdep.c
+@@ -35,7 +35,10 @@
+ 
+ int socket_set_cork(int fd, int v)
+ {
+-#if defined(SOL_TCP) && defined(TCP_CORK)
++#if defined(CONFIG_CTRBOOT)
++    errno = ENOTSUP;
++    return -1;
++#elif defined(SOL_TCP) && defined(TCP_CORK)
+     return setsockopt(fd, SOL_TCP, TCP_CORK, &v, sizeof(v));
+ #else
+     return 0;
+@@ -44,8 +47,13 @@
+ 
+ int socket_set_nodelay(int fd)
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int v = 1;
+     return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, sizeof(v));
++#endif
+ }
+ 
+ int qemu_madvise(void *addr, size_t len, int advice)
+@@ -456,6 +464,10 @@
+  */
+ int qemu_socket(int domain, int type, int protocol)
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int ret;
+ 
+ #ifdef SOCK_CLOEXEC
+@@ -470,6 +482,7 @@
+     }
+ 
+     return ret;
++#endif
+ }
+ 
+ /*
+@@ -477,6 +490,10 @@
+  */
+ int qemu_accept(int s, struct sockaddr *addr, socklen_t *addrlen)
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int ret;
+ 
+ #ifdef CONFIG_ACCEPT4
+@@ -491,10 +508,17 @@
+     }
+ 
+     return ret;
++#endif
+ }
+ 
+ ssize_t qemu_send_full(int s, const void *buf, size_t count)
+ {
++#ifdef CONFIG_CTRBOOT
++    if (count) {
++        errno = ENOTSUP;
++    }
++    return 0;
++#else
+     ssize_t ret = 0;
+     ssize_t total = 0;
+ 
+@@ -513,6 +537,7 @@
+     }
+ 
+     return total;
++#endif
+ }
+ 
+ void qemu_set_hw_version(const char *version)
+--- a/util/oslib-posix.c
++++ b/util/oslib-posix.c
+@@ -269,6 +269,10 @@
+ 
+ int socket_set_fast_reuse(int fd)
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int val = 1, ret;
+ 
+     ret = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
+@@ -277,6 +281,7 @@
+     assert(ret == 0);
+ 
+     return ret;
++#endif
+ }
+ 
+ void qemu_set_cloexec(int fd)
+@@ -290,6 +295,10 @@
+ 
+ int qemu_socketpair(int domain, int type, int protocol, int sv[2])
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int ret;
+ 
+ #ifdef SOCK_CLOEXEC
+@@ -305,6 +314,7 @@
+     }
+ 
+     return ret;
++#endif
+ }
+ 
+ void qemu_clear_cloexec(int fd)
+--- a/util/iov.c
++++ b/util/iov.c
+@@ -93,7 +93,10 @@
+ do_send_recv(int sockfd, int flags, struct iovec *iov, unsigned iov_cnt,
+              bool do_send)
+ {
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_CTRBOOT)
++    errno = ENOTSUP;
++    return -1;
++#elif defined(CONFIG_POSIX)
+     ssize_t ret;
+     struct msghdr msg;
+     memset(&msg, 0, sizeof(msg));
+--- a/include/io/channel-socket.h
++++ b/include/io/channel-socket.h
+@@ -43,6 +43,7 @@
+ struct QIOChannelSocket {
+     QIOChannel parent;
+     int fd;
++#ifndef CONFIG_CTRBOOT
+     struct sockaddr_storage localAddr;
+     socklen_t localAddrLen;
+     struct sockaddr_storage remoteAddr;
+@@ -55,6 +56,7 @@
+      * zerocopy since the last qio_channel_socket_flush() call.
+      */
+     bool new_zero_copy_sent_success;
++#endif
+ };
+ 
+ 
+--- a/util/qemu-sockets.c
++++ b/util/qemu-sockets.c
+@@ -33,6 +33,7 @@
+ #include "qemu/option.h"
+ #include "trace.h"
+ 
++#ifndef CONFIG_CTRBOOT
+ #ifndef AI_ADDRCONFIG
+ # define AI_ADDRCONFIG 0
+ #endif
+@@ -644,6 +645,19 @@
+ 
+     return -1;
+ }
++#else
++
++bool fd_is_socket(int fd)
++{
++    return false;
++}
++
++int inet_connect_saddr(InetSocketAddress *addr, Error **errp)
++{
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++#endif
+ 
+ static QemuOptsList inet_opts = {
+     .name = "InetSocketAddress",
+@@ -932,6 +946,7 @@
+ }
+ #endif /* CONFIG_AF_VSOCK */
+ 
++#ifndef CONFIG_CTRBOOT
+ static bool saddr_is_abstract(UnixSocketAddress *saddr)
+ {
+ #ifdef CONFIG_LINUX
+@@ -1127,6 +1142,20 @@
+     qapi_free_UnixSocketAddress(saddr);
+     return sock;
+ }
++#else
++
++int unix_listen(const char *str, Error **errp)
++{
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++
++int unix_connect(const char *path, Error **errp)
++{
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++#endif
+ 
+ char *socket_uri(SocketAddress *addr)
+ {
+@@ -1193,6 +1222,7 @@
+     return NULL;
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ static int socket_get_fd(const char *fdstr, Error **errp)
+ {
+     Monitor *cur_mon = monitor_cur();
+@@ -1477,7 +1507,18 @@
+ 
+     return socket_sockaddr_to_address(&ss, sslen, errp);
+ }
++#else
++
++int socket_address_parse_named_fd(SocketAddress *addr, Error **errp)
++{
++    if (addr->type != SOCKET_ADDRESS_TYPE_FD) {
++        return 0;
++    }
+ 
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++#endif
+ 
+ SocketAddress *socket_address_flatten(SocketAddressLegacy *addr_legacy)
+ {
+--- a/net/meson.build
++++ b/net/meson.build
+@@ -1,7 +1,6 @@
+ system_ss.add(files(
+   'announce.c',
+   'checksum.c',
+-  'dgram.c',
+   'dump.c',
+   'eth.c',
+   'filter-buffer.c',
+@@ -11,12 +10,13 @@
+   'net-hmp-cmds.c',
+   'net.c',
+   'queue.c',
+-  'socket.c',
+-  'stream.c',
+-  'stream_data.c',
+   'util.c',
+ ))
+ 
++if host_os != 'ctrboot'
++  system_ss.add(files('dgram.c', 'socket.c', 'stream.c', 'stream_data.c'))
++endif
++
+ if get_option('replication').allowed() or \
+     get_option('colo_proxy').allowed()
+   system_ss.add(files('colo-compare.c'))
+@@ -57,7 +57,7 @@
+   system_ss.add(files('tap.c', 'tap-bsd.c'))
+ elif host_os == 'sunos'
+   system_ss.add(files('tap.c', 'tap-solaris.c'))
+-else
++elif host_os != 'ctrboot'
+   system_ss.add(files('tap.c', 'tap-stub.c'))
+ endif
+ if have_vhost_net_vdpa
+--- a/net/net.c
++++ b/net/net.c
+@@ -58,8 +58,7 @@
+ #include "qapi/qobject-input-visitor.h"
+ #include "standard-headers/linux/virtio_net.h"
+ 
+-/* Net bridge is currently not supported for W32. */
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ # define CONFIG_NET_BRIDGE
+ #endif
+ 
+@@ -81,6 +80,7 @@
+ static int nb_nics;
+ static NICInfo nd_table[MAX_NICS];
+ 
++#ifndef CONFIG_CTRBOOT
+ /***********************************************************/
+ /* network device redirectors */
+ 
+@@ -140,6 +140,7 @@
+     g_strfreev(substrings);
+     return ret;
+ }
++#endif
+ 
+ char *qemu_mac_strdup_printf(const uint8_t *macaddr)
+ {
+@@ -1282,10 +1283,12 @@
+ #ifdef CONFIG_SLIRP
+         [NET_CLIENT_DRIVER_USER]      = net_init_slirp,
+ #endif
++#ifndef CONFIG_CTRBOOT
+         [NET_CLIENT_DRIVER_TAP]       = net_init_tap,
+         [NET_CLIENT_DRIVER_SOCKET]    = net_init_socket,
+         [NET_CLIENT_DRIVER_STREAM]    = net_init_stream,
+         [NET_CLIENT_DRIVER_DGRAM]     = net_init_dgram,
++#endif
+ #ifdef CONFIG_VDE
+         [NET_CLIENT_DRIVER_VDE]       = net_init_vde,
+ #endif
+@@ -1379,12 +1382,14 @@
+ {
+     int idx;
+     const char *available_netdevs[] = {
++        "hubport",
++#ifndef CONFIG_CTRBOOT
+         "socket",
+         "stream",
+         "dgram",
+-        "hubport",
+         "tap",
+         "passt",
++#endif
+ #ifdef CONFIG_SLIRP
+         "user",
+ #endif
+@@ -1403,7 +1408,7 @@
+ #ifdef CONFIG_AF_XDP
+         "af-xdp",
+ #endif
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+         "vhost-user",
+ #endif
+ #ifdef CONFIG_VHOST_VDPA
+@@ -2116,7 +2121,7 @@
+             rs->index += l;
+             if (rs->index == 4) {
+                 /* got length */
+-                rs->packet_len = ntohl(*(uint32_t *)rs->buf);
++                rs->packet_len = ldl_be_p(rs->buf);
+                 rs->index = 0;
+                 if (rs->vnet_hdr) {
+                     rs->state = 1;
+@@ -2137,7 +2142,7 @@
+             rs->index += l;
+             if (rs->index == 4) {
+                 /* got vnet header length */
+-                rs->vnet_hdr_len = ntohl(*(uint32_t *)rs->buf);
++                rs->vnet_hdr_len = ldl_be_p(rs->buf);
+                 rs->index = 0;
+                 rs->state = 2;
+             }
+--- a/include/system/os-posix.h
++++ b/include/system/os-posix.h
+@@ -34,6 +34,14 @@
+ #include <arpa/inet.h>
+ #include <netdb.h>
+ #include <sys/un.h>
++#else
++struct in_addr {
++    uint32_t s_addr;
++};
++
++struct in6_addr {
++    uint8_t s6_addr[16];
++};
+ #endif
+ 
+ #ifdef CONFIG_SYSMACROS
+--- a/net/announce.c
++++ b/net/announce.c
+@@ -101,14 +101,14 @@
+     /* Ethernet header. */
+     memset(buf, 0xff, 6);         /* destination MAC addr */
+     memcpy(buf + 6, mac_addr, 6); /* source MAC addr */
+-    *(uint16_t *)(buf + 12) = htons(ETH_P_RARP); /* ethertype */
++    *(uint16_t *)(buf + 12) = g_htons(ETH_P_RARP); /* ethertype */
+ 
+     /* RARP header. */
+-    *(uint16_t *)(buf + 14) = htons(ARP_HTYPE_ETH); /* hardware addr space */
+-    *(uint16_t *)(buf + 16) = htons(ARP_PTYPE_IP); /* protocol addr space */
++    *(uint16_t *)(buf + 14) = g_htons(ARP_HTYPE_ETH); /* hardware addr space */
++    *(uint16_t *)(buf + 16) = g_htons(ARP_PTYPE_IP); /* protocol addr space */
+     *(buf + 18) = 6; /* hardware addr length (ethernet) */
+     *(buf + 19) = 4; /* protocol addr length (IPv4) */
+-    *(uint16_t *)(buf + 20) = htons(ARP_OP_REQUEST_REV); /* opcode */
++    *(uint16_t *)(buf + 20) = g_htons(ARP_OP_REQUEST_REV); /* opcode */
+     memcpy(buf + 22, mac_addr, 6); /* source hw addr */
+     memset(buf + 28, 0x00, 4);     /* source protocol addr */
+     memcpy(buf + 32, mac_addr, 6); /* target hw addr */
+--- a/net/filter-mirror.c
++++ b/net/filter-mirror.c
+@@ -59,7 +59,7 @@
+     int ret = 0;
+     uint32_t len = 0;
+ 
+-    len = htonl(size);
++    len = g_htonl(size);
+     ret = qemu_chr_fe_write_all(&s->chr_out, (uint8_t *)&len, sizeof(len));
+     if (ret != sizeof(len)) {
+         goto err;
+@@ -75,7 +75,7 @@
+ 
+         vnet_hdr_len = nf->netdev->vnet_hdr_len;
+ 
+-        len = htonl(vnet_hdr_len);
++        len = g_htonl(vnet_hdr_len);
+         ret = qemu_chr_fe_write_all(&s->chr_out, (uint8_t *)&len, sizeof(len));
+         if (ret != sizeof(len)) {
+             goto err;
+--- a/hw/net/rocker/rocker-hmp-cmds.c
++++ b/hw/net/rocker/rocker-hmp-cmds.c
+@@ -197,7 +197,7 @@
+ 
+         if (action->has_new_vlan_id) {
+             monitor_printf(mon, " apply new vlan %d",
+-                           ntohs(action->new_vlan_id));
++                           g_ntohs(action->new_vlan_id));
+         }
+ 
+         if (action->has_group_id) {
+--- a/ui/input-barrier.c
++++ b/ui/input-barrier.c
+@@ -137,7 +137,7 @@
+     if (l < size) {                  \
+         return G_SOURCE_REMOVE;      \
+     }                                \
+-    x = ntohs(*(short *)p);          \
++    x = g_ntohs(*(short *)p);          \
+     p += size;                       \
+     l -= size;                       \
+ } while (0)
+@@ -148,7 +148,7 @@
+     if (l < size) {                  \
+         return G_SOURCE_REMOVE;      \
+     }                                \
+-    *(short *)p = htons(x);          \
++    *(short *)p = g_htons(x);          \
+     p += size;                       \
+     l -= size;                       \
+ } while (0)
+@@ -159,7 +159,7 @@
+     if (l < size) {                  \
+         return G_SOURCE_REMOVE;      \
+     }                                \
+-    x = ntohl(*(int *)p);            \
++    x = g_ntohl(*(int *)p);            \
+     p += size;                       \
+     l -= size;                       \
+ } while (0)
+@@ -170,7 +170,7 @@
+     if (l < size) {                  \
+         return G_SOURCE_REMOVE;      \
+     }                                \
+-    *(int *)p = htonl(x);            \
++    *(int *)p = g_htonl(x);            \
+     p += size;                       \
+     l -= size;                       \
+ } while (0)
+@@ -192,7 +192,7 @@
+     if (l < size + sizeof(int)) {    \
+         return G_SOURCE_REMOVE;      \
+     }                                \
+-    *(int *)p = htonl(size);         \
++    *(int *)p = g_htonl(size);         \
+     p += sizeof(size);               \
+     l -= sizeof(size);               \
+     memcpy(p, s, size);              \
+@@ -212,7 +212,7 @@
+         return G_SOURCE_REMOVE;
+     }
+ 
+-    len = ntohl(len);
++    len = g_ntohl(len);
+     if (len > MAX_HELLO_LENGTH) {
+         return G_SOURCE_REMOVE;
+     }
+@@ -260,7 +260,7 @@
+         while (len && i < msg->set.nb) {
+             read_int(msg->set.option[i].id, p, len);
+             /* it's a string, restore endianness */
+-            msg->set.option[i].id = htonl(msg->set.option[i].id);
++            msg->set.option[i].id = g_htonl(msg->set.option[i].id);
+             msg->set.option[i].nul = 0;
+             read_int(msg->set.option[i].value, p, len);
+             i++;
+--- a/io/meson.build
++++ b/io/meson.build
+@@ -4,13 +4,16 @@
+   'channel-command.c',
+   'channel-file.c',
+   'channel-null.c',
+-  'channel-socket.c',
+   'channel-tls.c',
+   'channel-util.c',
+   'channel-watch.c',
+   'channel-websock.c',
+   'channel.c',
+-  'dns-resolver.c',
+   'net-listener.c',
+   'task.c',
+ ))
++if host_os == 'ctrboot'
++  io_ss.add(files('../ctrboot/system/host/Socket.c'))
++else
++  io_ss.add(files('channel-socket.c', 'dns-resolver.c'))
++endif
+--- a/io/net-listener.c
++++ b/io/net-listener.c
+@@ -101,6 +101,10 @@
+                                int num,
+                                Error **errp)
+ {
++#ifdef CONFIG_CTRBOOT
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++#else
+     QIODNSResolver *resolver = qio_dns_resolver_get_instance();
+     SocketAddress **resaddrs;
+     size_t nresaddrs;
+@@ -138,6 +142,7 @@
+         error_propagate(errp, err);
+         return -1;
+     }
++#endif
+ }
+ 
+ /*
+--- a/chardev/meson.build
++++ b/chardev/meson.build
+@@ -8,14 +8,12 @@
+   'char-pipe.c',
+   'char-ringbuf.c',
+   'char-serial.c',
+-  'char-socket.c',
+-  'char-udp.c',
+   'char.c',
+ ))
+ if host_os == 'ctrboot'
+   chardev_ss.add(files('../ctrboot/system/host/Char.c'))
+ else
+-  chardev_ss.add(files('char-stdio.c'))
++  chardev_ss.add(files('char-stdio.c', 'char-socket.c', 'char-udp.c'))
+ endif
+ if host_os == 'windows'
+   chardev_ss.add(files(

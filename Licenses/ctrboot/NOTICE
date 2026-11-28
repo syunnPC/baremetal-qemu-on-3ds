@@ -1,0 +1,44 @@
+ctrboot licensing and third-party notices
+=========================================
+
+The project sources are licensed under the GNU General Public License,
+version 2 or any later version (GPL-2.0-or-later). LICENSE contains
+version 2. The following components retain their upstream notices.
+
+EDK II UDK2014 (BSD-2-Clause)
+-----------------------------
+
+The UEFI loader uses ARM UEFI type definitions and protocol interfaces
+from MdePkg. Its build uses the GenFw host utility and Common sources
+from BaseTools. The revision is pinned by the third_party/edk2 submodule.
+The source archive includes the MdePkg headers and the BaseTools source
+and build files for GenFw, with the upstream file notices preserved.
+The upstream package licenses are reproduced in Licenses/EDK-II-Mde.txt
+and Licenses/EDK-II-BaseTools.txt.
+
+Source
+https://github.com/tianocore/edk2/tree/3ccd6d8b75b7fab66a35da9e77312eaca167c0f0
+
+Notices from the MdePkg headers used to compile the loader
+
+Copyright (c) 2006 - 2008, Intel Corporation. All rights reserved.
+Copyright (c) 2006 - 2009, Intel Corporation. All rights reserved.
+Copyright (c) 2006 - 2010, Intel Corporation. All rights reserved.
+Copyright (c) 2006 - 2011, Intel Corporation. All rights reserved.
+Copyright (c) 2006 - 2012, Intel Corporation. All rights reserved.
+Copyright (c) 2006 - 2013, Intel Corporation. All rights reserved.
+Copyright (c) 2006 - 2014, Intel Corporation. All rights reserved.
+Copyright (c) 2009, Intel Corporation. All rights reserved.
+Portions copyright (c) 2008 - 2009, Apple Inc. All rights reserved.
+Portions copyright (c) 2011 - 2013, ARM Ltd. All rights reserved.
+
+FreeBSD ELF definitions in GenFw (BSD-2-Clause)
+-----------------------------------------------
+
+GenFw's elf32.h, elf64.h and elf_common.h derive from John D. Polstra's
+FreeBSD ELF headers. Licenses/FreeBSD-ELF.txt reproduces their notices.
+The EDK II port also credits Apple Inc. and ARM Ltd. These files are
+used by GenFw, which runs on the build host to convert the loader to EFI.
+
+Source
+https://github.com/tianocore/edk2/tree/3ccd6d8b75b7fab66a35da9e77312eaca167c0f0/BaseTools/Source/C/GenFw

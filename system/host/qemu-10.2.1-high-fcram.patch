@@ -1,0 +1,171 @@
+diff --git a/accel/tcg/tcg-all.c b/accel/tcg/tcg-all.c
+index fa0d8d1..db047ef 100644
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -78,7 +78,8 @@ static void tcg_accel_instance_init(Object *obj)
+     s->mttcg_enabled = ON_OFF_AUTO_OFF;
+ #endif
+     /* If debugging enabled, default "auto on", otherwise off. */
+-#if defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_USER_ONLY)
++#if defined(CONFIG_CTRBOOT) || \
++    (defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_USER_ONLY))
+     s->splitwx_enabled = -1;
+ #else
+     s->splitwx_enabled = 0;
+diff --git a/backends/hostmem-ram.c b/backends/hostmem-ram.c
+index 062b1ab..84b6048 100644
+--- a/backends/hostmem-ram.c
++++ b/backends/hostmem-ram.c
+@@ -11,6 +11,9 @@
+  */
+
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+ #include "system/hostmem.h"
+ #include "qapi/error.h"
+ #include "qemu/module.h"
+@@ -53,6 +56,13 @@ static const TypeInfo ram_backend_info = {
+ static void register_types(void)
+ {
+     type_register_static(&ram_backend_info);
++#ifdef CONFIG_CTRBOOT
++    static const TypeInfo ctrboot_ram_backend_info = {
++        .name = CTR_HOST_MACHINE_RAM_BACKEND,
++        .parent = TYPE_MEMORY_BACKEND_RAM,
++    };
++    type_register_static(&ctrboot_ram_backend_info);
++#endif
+ }
+
+ type_init(register_types);
+diff --git a/hw/core/machine.c b/hw/core/machine.c
+index 27372bb..5c64193 100644
+--- a/hw/core/machine.c
++++ b/hw/core/machine.c
+@@ -11,6 +11,9 @@
+  */
+
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+ #include "qemu/units.h"
+ #include "qemu/accel.h"
+ #include "system/replay.h"
+@@ -1082,7 +1085,14 @@ static bool create_default_memdev(MachineState *ms, const char *path,
+     MachineClass *mc = MACHINE_GET_CLASS(ms);
+     bool r = false;
+
+-    obj = object_new(path ? TYPE_MEMORY_BACKEND_FILE : TYPE_MEMORY_BACKEND_RAM);
++    const char *type = path ? TYPE_MEMORY_BACKEND_FILE : TYPE_MEMORY_BACKEND_RAM;
++
++#ifdef CONFIG_CTRBOOT
++    if (!path) {
++        type = CTR_HOST_MACHINE_RAM_BACKEND;
++    }
++#endif
++    obj = object_new(type);
+     if (path) {
+         if (!object_property_set_str(obj, "mem-path", path, errp)) {
+             goto out;
+diff --git a/system/physmem.c b/system/physmem.c
+index e62addc..f74697b 100644
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -18,6 +18,9 @@
+  */
+
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+ #include "exec/page-vary.h"
+ #include "qapi/error.h"
+
+@@ -2188,9 +2191,24 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
+                 return;
+             }
+         } else {
+-            new_block->host = qemu_anon_ram_alloc(new_block->max_length,
+-                                                  &new_block->mr->align,
+-                                                  shared, noreserve);
++#ifdef CONFIG_CTRBOOT
++            Object *owner = memory_region_owner(new_block->mr);
++            if (object_dynamic_cast(owner, CTR_HOST_MACHINE_RAM_BACKEND)) {
++                new_block->host = ctr_host_alloc_machine_ram(new_block->max_length,
++                                                            QEMU_VMALLOC_ALIGN);
++            } else if (!object_dynamic_cast(owner, TYPE_MEMORY_BACKEND)) {
++                new_block->host = ctr_host_alloc_anon_ram(new_block->max_length,
++                                                         QEMU_VMALLOC_ALIGN);
++            }
++            if (new_block->host) {
++                new_block->mr->align = QEMU_VMALLOC_ALIGN;
++            }
++#endif
++            if (!new_block->host) {
++                new_block->host = qemu_anon_ram_alloc(new_block->max_length,
++                                                      &new_block->mr->align,
++                                                      shared, noreserve);
++            }
+             if (!new_block->host) {
+                 error_setg_errno(errp, errno,
+                                  "cannot set up guest memory '%s'",
+diff --git a/system/vl.c b/system/vl.c
+index 59aecfd..72c95b6 100644
+--- a/system/vl.c
++++ b/system/vl.c
+@@ -3800,6 +3800,9 @@ void qemu_init(int argc, char **argv)
+      * after qemu_apply_machine_options.
+      */
+ #ifdef CONFIG_CTRBOOT
++    ctr_host_reserve_machine_ram(!mem_path && !current_machine->memdev &&
++                                 MACHINE_GET_CLASS(current_machine)->default_ram_id
++                                 ? current_machine->ram_size : 0);
+     ctr_host_boot_progress("INITIALIZING TCG");
+ #endif
+     configure_accelerators(argv[0]);
+diff --git a/tcg/region.c b/tcg/region.c
+index 90d4c76..f5086f7 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -502,11 +502,21 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+ #ifdef CONFIG_CTRBOOT
+ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
+ {
++    size_t alignment = qemu_real_host_page_size();
++    void *rx;
++    void *buf = splitwx != 0 ? ctr_host_alloc_tcg(size, alignment, &rx) : NULL;
++    if (buf) {
++        tcg_splitwx_diff = (uintptr_t)rx - (uintptr_t)buf;
++        region.start_aligned = buf;
++        region.total_size = size;
++        return PROT_READ | PROT_WRITE;
++    }
++
+     if (splitwx > 0) {
+-        error_setg(errp, "jit split-wx not supported on this host");
++        error_setg(errp, "jit split-wx not supported without spare New 3DS RAM");
+         return -1;
+     }
+-    void *buf = ctr_host_alloc_pages(size, qemu_real_host_page_size());
++    buf = ctr_host_alloc_pages(size, alignment);
+     if (!buf) {
+         error_setg_errno(errp, errno, "allocate %zu bytes for jit buffer", size);
+         return -1;
+diff --git a/util/cacheflush.c b/util/cacheflush.c
+index 75c1399..595f36e 100644
+--- a/util/cacheflush.c
++++ b/util/cacheflush.c
+@@ -375,9 +375,8 @@ void flush_idcache_range(uintptr_t rx, uintptr_t rw, size_t len)
+
+ void flush_idcache_range(uintptr_t rx, uintptr_t rw, size_t len)
+ {
+-    assert(rx == rw);
+     /* Freestanding ARM GCC can emit no code for its cache flush builtin. */
+-    ctr_host_sync_code((void *)rx, (void *)(rx + len));
++    ctr_host_sync_code_alias(rx, rw, len);
+ }
+
+ #else

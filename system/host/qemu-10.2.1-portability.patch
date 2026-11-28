@@ -1,0 +1,379 @@
+--- a/chardev/meson.build
++++ b/chardev/meson.build
+@@ -7,13 +7,12 @@
+   'char-null.c',
+   'char-pipe.c',
+   'char-ringbuf.c',
+-  'char-serial.c',
+   'char.c',
+ ))
+ if host_os == 'ctrboot'
+   chardev_ss.add(files('../ctrboot/system/host/Char.c'))
+ else
+-  chardev_ss.add(files('char-stdio.c', 'char-socket.c', 'char-udp.c'))
++  chardev_ss.add(files('char-stdio.c', 'char-serial.c', 'char-socket.c', 'char-udp.c'))
+ endif
+ if host_os == 'windows'
+   chardev_ss.add(files(
+@@ -22,11 +21,10 @@
+     'char-win.c',
+   ))
+ else
+-  chardev_ss.add(files(
+-      'char-fd.c',
+-      'char-parallel.c',
+-      'char-pty.c',
+-    ), util)
++  chardev_ss.add(files('char-fd.c'), util)
++  if host_os != 'ctrboot'
++    chardev_ss.add(files('char-parallel.c', 'char-pty.c'), util)
++  endif
+ endif
+ 
+ chardev_ss = chardev_ss.apply({})
+--- a/nbd/nbd-internal.h
++++ b/nbd/nbd-internal.h
+@@ -15,7 +15,7 @@
+ 
+ #include "qemu/iov.h"
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ #include <sys/ioctl.h>
+ #endif
+ #ifdef HAVE_SYS_IOCCOM_H
+--- a/blockdev-nbd.c
++++ b/blockdev-nbd.c
+@@ -132,6 +132,7 @@
+     g_free(server);
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ static QCryptoTLSCreds *nbd_get_tls_creds(const char *id, Error **errp)
+ {
+     Object *obj;
+@@ -161,11 +162,15 @@
+     return creds;
+ }
+ 
++#endif
+ 
+ void nbd_server_start(SocketAddress *addr, uint32_t handshake_max_secs,
+                       const char *tls_creds, const char *tls_authz,
+                       uint32_t max_connections, Error **errp)
+ {
++#ifdef CONFIG_CTRBOOT
++    error_setg_errno(errp, ENOTSUP, "NBD server requires host sockets");
++#else
+     if (nbd_server) {
+         error_setg(errp, "NBD server already running");
+         return;
+@@ -204,6 +209,7 @@
+  error:
+     nbd_server_free(nbd_server);
+     nbd_server = NULL;
++#endif
+ }
+ 
+ void nbd_server_start_options(NbdServerOptions *arg, Error **errp)
+--- a/qom/object.c
++++ b/qom/object.c
+@@ -2498,22 +2498,28 @@
+     if (!visit_start_struct(v, name, NULL, 0, errp)) {
+         return;
+     }
+-    if (!visit_type_int32(v, "tm_year", &value.tm_year, errp)) {
++    int32_t tm_year = value.tm_year;
++    if (!visit_type_int32(v, "tm_year", &tm_year, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_mon", &value.tm_mon, errp)) {
++    int32_t tm_mon = value.tm_mon;
++    if (!visit_type_int32(v, "tm_mon", &tm_mon, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_mday", &value.tm_mday, errp)) {
++    int32_t tm_mday = value.tm_mday;
++    if (!visit_type_int32(v, "tm_mday", &tm_mday, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_hour", &value.tm_hour, errp)) {
++    int32_t tm_hour = value.tm_hour;
++    if (!visit_type_int32(v, "tm_hour", &tm_hour, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_min", &value.tm_min, errp)) {
++    int32_t tm_min = value.tm_min;
++    if (!visit_type_int32(v, "tm_min", &tm_min, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_sec", &value.tm_sec, errp)) {
++    int32_t tm_sec = value.tm_sec;
++    if (!visit_type_int32(v, "tm_sec", &tm_sec, errp)) {
+         goto out_end;
+     }
+     visit_check_struct(v, errp);
+--- a/hw/acpi/pcihp.c
++++ b/hw/acpi/pcihp.c
+@@ -80,7 +80,7 @@
+ static void *acpi_set_bsel(PCIBus *bus, void *opaque)
+ {
+     BSELInfo *info = opaque;
+-    unsigned *bus_bsel;
++    uint32_t *bus_bsel;
+     DeviceState *br = bus->qbus.parent;
+     bool is_bridge = IS_PCI_BRIDGE(br);
+ 
+--- a/hw/virtio/virtio.c
++++ b/hw/virtio/virtio.c
+@@ -106,7 +106,7 @@
+ typedef struct VRing
+ {
+     unsigned int num;
+-    unsigned int num_default;
++    uint32_t num_default;
+     unsigned int align;
+     hwaddr desc;
+     hwaddr avail;
+@@ -146,7 +146,7 @@
+ 
+     uint16_t queue_index;
+ 
+-    unsigned int inuse;
++    uint32_t inuse;
+ 
+     uint16_t vector;
+     VirtIOHandleOutput handle_output;
+--- a/include/hw/char/pl011.h
++++ b/include/hw/char/pl011.h
+@@ -44,9 +44,9 @@
+     uint32_t ibrd;
+     uint32_t fbrd;
+     uint32_t ifl;
+-    int read_pos;
+-    int read_count;
+-    int read_trigger;
++    int32_t read_pos;
++    int32_t read_count;
++    int32_t read_trigger;
+     CharFrontend chr;
+     qemu_irq irq[6];
+     Clock *clk;
+--- a/include/hw/pci/pci_bus.h
++++ b/include/hw/pci/pci_bus.h
+@@ -52,8 +52,8 @@
+ 
+     /* The bus IRQ state is the logical OR of the connected devices.
+        Keep a count of the number of devices with raised IRQs.  */
+-    int nirq;
+-    int *irq_count;
++    int32_t nirq;
++    int32_t *irq_count;
+ 
+     Notifier machine_done;
+ };
+--- a/include/hw/virtio/virtio-gpu.h
++++ b/include/hw/virtio/virtio-gpu.h
+@@ -49,7 +49,7 @@
+     uint32_t format;
+     uint64_t *addrs;
+     struct iovec *iov;
+-    unsigned int iov_cnt;
++    uint32_t iov_cnt;
+     uint32_t scanout_bitmask;
+     pixman_image_t *image;
+     qemu_pixman_shareable share_handle;
+@@ -64,7 +64,7 @@
+ };
+ 
+ struct virtio_gpu_framebuffer {
+-    pixman_format_code_t format;
++    uint32_t format;
+     uint32_t bytes_pp;
+     uint32_t width, height;
+     uint32_t stride;
+@@ -75,7 +75,7 @@
+     QemuConsole *con;
+     DisplaySurface *ds;
+     uint32_t width, height;
+-    int x, y;
++    int32_t x, y;
+     int invalidate;
+     uint32_t resource_id;
+     struct virtio_gpu_update_cursor cursor;
+@@ -151,7 +151,7 @@
+     const GraphicHwOps *hw_ops;
+ 
+     int renderer_blocked;
+-    int enable;
++    int32_t enable;
+ 
+     MemoryRegion hostmem;
+ 
+--- a/include/hw/virtio/virtio.h
++++ b/include/hw/virtio/virtio.h
+@@ -67,7 +67,7 @@
+ {
+     unsigned int index;
+     unsigned int len;
+-    unsigned int ndescs;
++    uint32_t ndescs;
+     unsigned int out_num;
+     unsigned int in_num;
+     /* Element has been processed (VIRTIO_F_IN_ORDER) */
+--- a/include/ui/clipboard.h
++++ b/include/ui/clipboard.h
+@@ -134,7 +134,7 @@
+ struct QemuClipboardInfo {
+     uint32_t refcount;
+     QemuClipboardPeer *owner;
+-    int selection; /* QemuClipboardSelection */
++    int32_t selection; /* QemuClipboardSelection */
+     bool has_serial;
+     uint32_t serial;
+     QemuClipboardContent types[QEMU_CLIPBOARD_TYPE__COUNT];
+--- a/migration/cpr.c
++++ b/migration/cpr.c
+@@ -29,9 +29,9 @@
+ 
+ typedef struct CprFd {
+     char *name;
+-    unsigned int namelen;
+-    int id;
+-    int fd;
++    uint32_t namelen;
++    int32_t id;
++    int32_t fd;
+     QLIST_ENTRY(CprFd) next;
+ } CprFd;
+ 
+--- a/replay/replay-internal.h
++++ b/replay/replay-internal.h
+@@ -89,9 +89,9 @@
+ typedef struct ReplayState {
+     int64_t cached_clock[REPLAY_CLOCK_COUNT];
+     uint64_t current_icount;
+-    int instruction_count;
+-    unsigned int current_event;
+-    unsigned int data_kind;
++    int32_t instruction_count;
++    uint32_t current_event;
++    uint32_t data_kind;
+     bool has_unread_data;
+     uint64_t file_offset;
+     uint64_t block_request_id;
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -622,8 +622,8 @@
+         uint32_t mmfar[M_REG_NUM_BANKS]; /* MemManage Fault Address */
+         uint32_t bfar; /* BusFault Address */
+         uint32_t sfar; /* Secure Fault Address Register */
+-        unsigned mpu_ctrl[M_REG_NUM_BANKS]; /* MPU_CTRL */
+-        int exception;
++        uint32_t mpu_ctrl[M_REG_NUM_BANKS]; /* MPU_CTRL */
++        int32_t exception;
+         uint32_t primask[M_REG_NUM_BANKS];
+         uint32_t faultmask[M_REG_NUM_BANKS];
+         uint32_t aircr; /* only holds r/w state if security extn implemented */
+--- a/hw/display/virtio-dmabuf.c
++++ b/hw/display/virtio-dmabuf.c
+@@ -27,13 +27,18 @@
+     return qemu_uuid_is_equal(lhv, rhv);
+ }
+ 
++static guint uuid_hash_func(gconstpointer uuid)
++{
++    return qemu_uuid_hash(uuid);
++}
++
+ static bool virtio_add_resource(QemuUUID *uuid, VirtioSharedObject *value)
+ {
+     bool result = true;
+ 
+     g_mutex_lock(&lock);
+     if (resource_uuids == NULL) {
+-        resource_uuids = g_hash_table_new_full(qemu_uuid_hash,
++        resource_uuids = g_hash_table_new_full(uuid_hash_func,
+                                                uuid_equal_func,
+                                                g_free,
+                                                g_free);
+--- a/hw/cxl/cxl-host-stubs.c
++++ b/hw/cxl/cxl-host-stubs.c
+@@ -17,4 +17,9 @@
+ };
+ void cxl_fmws_update_mmio(void) {};
+ 
++GSList *cxl_fmws_get_all_sorted(void)
++{
++    return NULL;
++}
++
+ const MemoryRegionOps cfmws_ops;
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -1745,7 +1745,7 @@
+     } else if (offset % block->page_size) {
+         error_setg(errp, "offset 0x%" PRIx64
+                    " must be multiples of page size 0x%zx",
+-                   offset, block->page_size);
++                   (uint64_t)offset, block->page_size);
+         return NULL;
+     }
+     block->mr->align = MAX(block->page_size, block->mr->align);
+--- a/include/hw/char/serial.h
++++ b/include/hw/char/serial.h
+@@ -55 +55 @@
+-    int thr_ipending;
++    int32_t thr_ipending;
+@@ -72 +72 @@
+-    int timeout_ipending;           /* timeout interrupt pending state */
++    int32_t timeout_ipending;           /* timeout interrupt pending state */
+@@ -75 +75 @@
+-    int poll_msl;
++    int32_t poll_msl;
+--- a/hw/riscv/riscv-iommu.h
++++ b/hw/riscv/riscv-iommu.h
+@@ -74 +74 @@
+-    unsigned iot_limit;             /* IO Translation Cache size limit */
++    uint32_t iot_limit;             /* IO Translation Cache size limit */
+--- a/system/device_tree.c
++++ b/system/device_tree.c
+@@ -662,3 +662,3 @@
+ {
+-    int noffset, poffset, len;
++    int noffset, poffset, next_poffset, len;
+     const char *name;
+@@ -671,3 +671,5 @@
+              poffset >= 0;
+-             poffset = fdt_next_property_offset(fdt, poffset)) {
++             poffset = next_poffset) {
++            /* Save the next offset before a property can become a NOP. */
++            next_poffset = fdt_next_property_offset(fdt, poffset);
+             data = (uint8_t *)fdt_getprop_by_offset(fdt, poffset, &name, &len);
+@@ -675,3 +677,11 @@
+                 continue;
++#ifdef CONFIG_CTRBOOT
++            if (qemu_guest_getrandom(data, len, NULL) &&
++                fdt_nop_property(fdt, noffset, name)) {
++                error_report("could not remove DTB rng-seed");
++                exit(1);
++            }
++#else
+             qemu_guest_getrandom_nofail(data, len);
++#endif
+         }
+--- a/include/hw/scsi/scsi.h
++++ b/include/hw/scsi/scsi.h
+@@ -95 +95 @@
+-    int default_scsi_version;
++    int32_t default_scsi_version;
+--- a/include/hw/usb/msd.h
++++ b/include/hw/usb/msd.h
+@@ -29 +29 @@
+-    enum USBMSDMode mode;
++    uint32_t mode;
+--- a/hw/display/vga_int.h
++++ b/hw/display/vga_int.h
+@@ -86 +86 @@
+-    int ar_flip_flop;
++    int32_t ar_flip_flop;

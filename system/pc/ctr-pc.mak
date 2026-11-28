@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+CONFIG_I440FX=y
+CONFIG_VGA_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_PCI=y

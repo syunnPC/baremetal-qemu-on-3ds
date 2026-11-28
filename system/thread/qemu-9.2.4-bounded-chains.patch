@@ -1,0 +1,76 @@
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -60,6 +60,12 @@
+         tcg_gen_sub_i32(count, count, tcg_constant_i32(0));
+         icount_start_insn = tcg_last_op();
+     }
++#ifdef CONFIG_CTRBOOT
++    else if (!(cflags & CF_NOIRQ)) {
++        /* Charge one host scheduling unit without changing icount semantics. */
++        tcg_gen_sub_i32(count, count, tcg_constant_i32(1));
++    }
++#endif
+
+     /*
+      * Emit the check against icount_decr.u32 to see if we should exit
+@@ -75,7 +81,11 @@
+         tcg_gen_brcondi_i32(TCG_COND_LT, count, 0, tcg_ctx->exitreq_label);
+     }
+
+-    if (cflags & CF_USE_ICOUNT) {
++    if ((cflags & CF_USE_ICOUNT)
++#ifdef CONFIG_CTRBOOT
++        || !(cflags & CF_NOIRQ)
++#endif
++       ) {
+         tcg_gen_st16_i32(count, tcg_env,
+                          offsetof(ArchCPU, parent_obj.neg.icount_decr.u16.low)
+                          - offsetof(ArchCPU, env));
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -930,6 +930,13 @@
+         return;
+     }
+
++#ifdef CONFIG_CTRBOOT
++    if (!icount_enabled()) {
++        /* The low half counts host TBs; the interrupt high half is unchanged. */
++        assert(cpu->neg.icount_decr.u16.low == 0);
++        return;
++    }
++#endif
+     /* Instruction counter expired.  */
+     assert(icount_enabled());
+ #ifndef CONFIG_USER_ONLY
+@@ -967,7 +974,16 @@
+
+         while (!cpu_handle_interrupt(cpu, &last_tb)) {
+ #ifdef CONFIG_CTRBOOT
+-            if (cpu->cflags_next_tb == -1 && ctr_thread_guest_timeslice_elapsed()) {
++            bool expired = false;
++            if (!icount_enabled()) {
++                if (cpu->neg.icount_decr.u16.low == 0) {
++                    cpu->neg.icount_decr.u16.low = CTR_THREAD_TB_BATCH;
++                    expired = ctr_thread_timeslice_elapsed();
++                }
++            } else if (cpu->cflags_next_tb == -1) {
++                expired = ctr_thread_guest_timeslice_elapsed();
++            }
++            if (cpu->cflags_next_tb == -1 && expired) {
+                 cpu->exception_index = EXCP_INTERRUPT;
+                 break;
+             }
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -66,8 +66,9 @@
+     cflags |= parallel ? CF_PARALLEL : 0;
+     cflags |= icount_enabled() ? CF_USE_ICOUNT : 0;
+ #ifdef CONFIG_CTRBOOT
+-    /* The scheduler needs the CPU loop between translated blocks. */
+-    cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++    if (icount_enabled()) {
++        cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++    }
+ #endif
+     tcg_cflags_set(cpu, cflags);
+ }

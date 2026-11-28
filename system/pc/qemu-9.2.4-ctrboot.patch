@@ -1,0 +1,1607 @@
+--- a/accel/dummy-cpus.c
++++ b/accel/dummy-cpus.c
+@@ -31,3 +31,3 @@
+
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+     sigset_t waitset;
+@@ -45,3 +45,3 @@
+         bql_unlock();
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+         do {
+@@ -72,7 +72,7 @@
+              cpu->cpu_index);
++#if defined(_WIN32) || defined(CONFIG_CTRBOOT)
++    qemu_sem_init(&cpu->sem, 0);
++#endif
+     qemu_thread_create(cpu->thread, thread_name, dummy_cpu_thread_fn, cpu,
+                        QEMU_THREAD_JOINABLE);
+-#ifdef _WIN32
+-    qemu_sem_init(&cpu->sem, 0);
+-#endif
+ }
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -20,2 +20,5 @@
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "qemu/qemu-print.h"
+@@ -961,2 +964,8 @@
+         while (!cpu_handle_interrupt(cpu, &last_tb)) {
++#ifdef CONFIG_CTRBOOT
++            if (cpu->cflags_next_tb == -1 && ctr_thread_guest_timeslice_elapsed()) {
++                cpu->exception_index = EXCP_INTERRUPT;
++                break;
++            }
++#endif
+             TranslationBlock *tb;
+--- a/accel/tcg/tcg-accel-ops-mttcg.c
++++ b/accel/tcg/tcg-accel-ops-mttcg.c
+@@ -26,2 +26,5 @@
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "sysemu/tcg.h"
+@@ -143,2 +146,5 @@
+
++#ifdef CONFIG_CTRBOOT
++    ctr_thread_pin_next_to_boot_core();
++#endif
+     qemu_thread_create(cpu->thread, thread_name, mttcg_cpu_thread_fn,
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -26,2 +26,6 @@
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#include "ctrboot/system/host/Host.h"
++#endif
+ #include "qemu/lockable.h"
+@@ -209,2 +213,5 @@
+
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("GUEST VCPU RUNNING");
++#endif
+     rr_start_kick_timer();
+@@ -322,2 +329,5 @@
+         snprintf(thread_name, VCPU_THREAD_NAME_SIZE, "ALL CPUs/TCG");
++#ifdef CONFIG_CTRBOOT
++        ctr_thread_pin_next_to_boot_core();
++#endif
+         qemu_thread_create(cpu->thread, thread_name,
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -28,2 +28,5 @@
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "sysemu/tcg.h"
+@@ -64,2 +67,6 @@
+     cflags |= icount_enabled() ? CF_USE_ICOUNT : 0;
++#ifdef CONFIG_CTRBOOT
++    /* The scheduler needs the CPU loop between translated blocks. */
++    cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++#endif
+     tcg_cflags_set(cpu, cflags);
+@@ -79,2 +86,5 @@
+     cpu_exec_end(cpu);
++#ifdef CONFIG_CTRBOOT
++    ctr_thread_check_timeslice();
++#endif
+     return ret;
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -91,2 +91,5 @@
+
++#ifdef CONFIG_CTRBOOT
++    s->mttcg_enabled = false;
++#endif
+     /* If debugging enabled, default "auto on", otherwise off. */
+@@ -141,2 +144,5 @@
+     if (strcmp(value, "multi") == 0) {
++#ifdef CONFIG_CTRBOOT
++        error_setg(errp, "This host has no cross-core TCG cache coherence");
++#else
+         if (TCG_OVERSIZED_GUEST) {
+@@ -152,2 +158,3 @@
+         }
++#endif
+     } else if (strcmp(value, "single") == 0) {
+--- a/backends/meson.build
++++ b/backends/meson.build
+@@ -15,2 +15,4 @@
+   system_ss.add(files('hostmem-file.c'))
++endif
++if host_os not in ['windows', 'ctrboot']
+   system_ss.add([files('hostmem-shm.c'), rt])
+--- a/block/meson.build
++++ b/block/meson.build
+@@ -90,3 +90,6 @@
+
+-if host_os == 'windows'
++if host_os == 'ctrboot'
++  block_ss.add(files('../ctrboot/system/host/Block.c'),
++               declare_dependency(include_directories: include_directories('../ctrboot/platform/arm11')))
++elif host_os == 'windows'
+   block_ss.add(files('file-win32.c', 'win32-aio.c'))
+--- a/blockdev-nbd.c
++++ b/blockdev-nbd.c
+@@ -134,2 +134,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ static QCryptoTLSCreds *nbd_get_tls_creds(const char *id, Error **errp)
+@@ -163,2 +164,3 @@
+
++#endif
+
+@@ -168,2 +170,5 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    error_setg_errno(errp, ENOTSUP, "NBD server requires host sockets");
++#else
+     if (nbd_server) {
+@@ -205,2 +210,3 @@
+     nbd_server = NULL;
++#endif
+ }
+--- a/chardev/meson.build
++++ b/chardev/meson.build
+@@ -8,8 +8,9 @@
+   'char-ringbuf.c',
+-  'char-serial.c',
+-  'char-socket.c',
+-  'char-stdio.c',
+-  'char-udp.c',
+   'char.c',
+ ))
++if host_os == 'ctrboot'
++  chardev_ss.add(files('../ctrboot/system/host/Char.c'))
++else
++  chardev_ss.add(files('char-stdio.c', 'char-serial.c', 'char-socket.c', 'char-udp.c'))
++endif
+ if host_os == 'windows'
+@@ -21,7 +22,6 @@
+ else
+-  chardev_ss.add(files(
+-      'char-fd.c',
+-      'char-parallel.c',
+-      'char-pty.c',
+-    ), util)
++  chardev_ss.add(files('char-fd.c'), util)
++  if host_os != 'ctrboot'
++    chardev_ss.add(files('char-parallel.c', 'char-pty.c'), util)
++  endif
+ endif
+--- a/configure
++++ b/configure
+@@ -342,3 +342,6 @@
+
+-if check_define __linux__ ; then
++if check_define __CTRBOOT__ ; then
++  host_os=ctrboot
++  cross_compile="yes"
++elif check_define __linux__ ; then
+   host_os=linux
+@@ -1871,2 +1874,5 @@
+
++  if test "$host_os" = ctrboot; then
++    echo "ctrboot_libdir = $(meson_quote "$CTRBOOT_LIBDIR")" >> $cross
++  fi
+   echo "[built-in options]" >> $cross
+--- a/crypto/pbkdf.c
++++ b/crypto/pbkdf.c
+@@ -71,3 +71,3 @@
+     return 0;
+-#elif defined(RUSAGE_THREAD)
++#elif defined(RUSAGE_THREAD) && !defined(CONFIG_CTRBOOT)
+     struct rusage ru;
+--- a/gdbstub/system.c
++++ b/gdbstub/system.c
+@@ -218,3 +218,3 @@
+
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ static void gdb_sigterm_handler(int signal)
+@@ -361,3 +361,3 @@
+         }
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+         else if (strcmp(device, "stdio") == 0) {
+--- a/hw/acpi/erst.c
++++ b/hw/acpi/erst.c
+@@ -180,3 +180,3 @@
+     unsigned last_record_index;
+-    unsigned next_record_index;
++    uint32_t next_record_index;
+
+--- a/hw/acpi/pcihp.c
++++ b/hw/acpi/pcihp.c
+@@ -81,3 +81,3 @@
+     BSELInfo *info = opaque;
+-    unsigned *bus_bsel;
++    uint32_t *bus_bsel;
+     DeviceState *br = bus->qbus.parent;
+--- a/hw/cxl/cxl-host-stubs.c
++++ b/hw/cxl/cxl-host-stubs.c
+@@ -14,2 +14,7 @@
+
++GSList *cxl_fmws_get_all_sorted(void)
++{
++    return NULL;
++}
++
+ const MemoryRegionOps cfmws_ops;
+--- a/hw/display/vga_int.h
++++ b/hw/display/vga_int.h
+@@ -85,3 +85,3 @@
+     uint8_t ar[21];
+-    int ar_flip_flop;
++    int32_t ar_flip_flop;
+     uint8_t cr_index;
+--- a/hw/display/virtio-dmabuf.c
++++ b/hw/display/virtio-dmabuf.c
+@@ -29,2 +29,7 @@
+
++static guint uuid_hash_func(gconstpointer uuid)
++{
++    return qemu_uuid_hash(uuid);
++}
++
+ static bool virtio_add_resource(QemuUUID *uuid, VirtioSharedObject *value)
+@@ -35,3 +40,3 @@
+     if (resource_uuids == NULL) {
+-        resource_uuids = g_hash_table_new_full(qemu_uuid_hash,
++        resource_uuids = g_hash_table_new_full(uuid_hash_func,
+                                                uuid_equal_func,
+--- a/hw/display/virtio-gpu-base.c
++++ b/hw/display/virtio-gpu-base.c
+@@ -48,2 +48,6 @@
+             dpy_info->pmodes[i].enabled = 1;
++#ifdef CONFIG_CTRBOOT
++            dpy_info->pmodes[i].r.x = cpu_to_le32(g->req_state[i].x);
++            dpy_info->pmodes[i].r.y = cpu_to_le32(g->req_state[i].y);
++#endif
+             dpy_info->pmodes[i].r.width = cpu_to_le32(g->req_state[i].width);
+--- a/hw/net/rocker/rocker-hmp-cmds.c
++++ b/hw/net/rocker/rocker-hmp-cmds.c
+@@ -199,3 +199,3 @@
+             monitor_printf(mon, " apply new vlan %d",
+-                           ntohs(action->new_vlan_id));
++                           g_ntohs(action->new_vlan_id));
+         }
+--- a/hw/virtio/virtio.c
++++ b/hw/virtio/virtio.c
+@@ -106,3 +106,3 @@
+     unsigned int num;
+-    unsigned int num_default;
++    uint32_t num_default;
+     unsigned int align;
+@@ -146,3 +146,3 @@
+
+-    unsigned int inuse;
++    uint32_t inuse;
+
+--- a/include/hw/char/serial.h
++++ b/include/hw/char/serial.h
+@@ -54,3 +54,3 @@
+        it can be reset while reading iir */
+-    int thr_ipending;
++    int32_t thr_ipending;
+     qemu_irq irq;
+@@ -71,6 +71,6 @@
+     QEMUTimer *fifo_timeout_timer;
+-    int timeout_ipending;           /* timeout interrupt pending state */
++    int32_t timeout_ipending;           /* timeout interrupt pending state */
+
+     uint64_t char_transmit_time;    /* time to transmit a char in ticks */
+-    int poll_msl;
++    int32_t poll_msl;
+
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -473,3 +473,3 @@
+     struct QemuThread *thread;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(CONFIG_CTRBOOT)
+     QemuSemaphore sem;
+--- a/include/hw/dma/i8257.h
++++ b/include/hw/dma/i8257.h
+@@ -11,3 +11,3 @@
+ typedef struct I8257Regs {
+-    int now[2];
++    int32_t now[2];
+     uint16_t base[2];
+--- a/include/hw/i386/apic_internal.h
++++ b/include/hw/i386/apic_internal.h
+@@ -178,3 +178,3 @@
+     uint32_t divide_conf;
+-    int count_shift;
++    int32_t count_shift;
+     uint32_t initial_count;
+@@ -184,4 +184,4 @@
+     int64_t timer_expiry;
+-    int sipi_vector;
+-    int wait_for_sipi;
++    int32_t sipi_vector;
++    int32_t wait_for_sipi;
+
+--- a/include/hw/ide/ide-bus.h
++++ b/include/hw/ide/ide-bus.h
+@@ -21,3 +21,3 @@
+
+-    int error_status;
++    int32_t error_status;
+     uint8_t retry_unit;
+--- a/include/hw/ide/ide-dev.h
++++ b/include/hw/ide/ide-dev.h
+@@ -61,4 +61,4 @@
+     int64_t nb_sectors;
+-    int mult_sectors;
+-    int identify_set;
++    int32_t mult_sectors;
++    int32_t identify_set;
+     uint8_t identify_data[512];
+@@ -100,4 +100,4 @@
+     uint8_t cdrom_changed;
+-    int packet_transfer_size;
+-    int elementary_transfer_size;
++    int32_t packet_transfer_size;
++    int32_t elementary_transfer_size;
+     int32_t io_buffer_index;
+@@ -115,3 +115,3 @@
+     /* PIO transfer handling */
+-    int req_nb_sectors; /* number of sectors per interrupt */
++    int32_t req_nb_sectors; /* number of sectors per interrupt */
+     EndTransferFunc *end_transfer_func;
+--- a/include/hw/input/ps2.h
++++ b/include/hw/input/ps2.h
+@@ -49,3 +49,3 @@
+     uint8_t data[PS2_BUFFER_SIZE];
+-    int rptr, wptr, cwptr, count;
++    int32_t rptr, wptr, cwptr, count;
+ } PS2Queue;
+@@ -69,6 +69,6 @@
+
+-    int scan_enabled;
+-    int translate;
+-    int scancode_set; /* 1=XT, 2=AT, 3=PS/2 */
+-    int ledstate;
++    int32_t scan_enabled;
++    int32_t translate;
++    int32_t scancode_set; /* 1=XT, 2=AT, 3=PS/2 */
++    int32_t ledstate;
+     bool need_high_bit;
+@@ -89,5 +89,5 @@
+     uint8_t mouse_detect_state;
+-    int mouse_dx; /* current values, needed for 'poll' mode */
+-    int mouse_dy;
+-    int mouse_dz;
++    int32_t mouse_dx; /* current values, needed for 'poll' mode */
++    int32_t mouse_dy;
++    int32_t mouse_dz;
+     int mouse_dw;
+--- a/include/hw/pci/pci_bus.h
++++ b/include/hw/pci/pci_bus.h
+@@ -53,4 +53,4 @@
+        Keep a count of the number of devices with raised IRQs.  */
+-    int nirq;
+-    int *irq_count;
++    int32_t nirq;
++    int32_t *irq_count;
+
+--- a/include/hw/scsi/scsi.h
++++ b/include/hw/scsi/scsi.h
+@@ -92,3 +92,3 @@
+     int scsi_version;
+-    int default_scsi_version;
++    int32_t default_scsi_version;
+     uint32_t io_timeout;
+--- a/include/hw/timer/i8254_internal.h
++++ b/include/hw/timer/i8254_internal.h
+@@ -32,3 +32,3 @@
+ typedef struct PITChannelState {
+-    int count; /* can be 65536 */
++    int32_t count; /* can be 65536 */
+     uint16_t latched_count;
+--- a/include/hw/usb/msd.h
++++ b/include/hw/usb/msd.h
+@@ -28,3 +28,3 @@
+     USBDevice dev;
+-    enum USBMSDMode mode;
++    uint32_t mode;
+     uint32_t scsi_off;
+--- a/include/hw/virtio/virtio-gpu.h
++++ b/include/hw/virtio/virtio-gpu.h
+@@ -50,3 +50,3 @@
+     struct iovec *iov;
+-    unsigned int iov_cnt;
++    uint32_t iov_cnt;
+     uint32_t scanout_bitmask;
+@@ -65,3 +65,3 @@
+ struct virtio_gpu_framebuffer {
+-    pixman_format_code_t format;
++    uint32_t format;
+     uint32_t bytes_pp;
+@@ -76,3 +76,3 @@
+     uint32_t width, height;
+-    int x, y;
++    int32_t x, y;
+     int invalidate;
+@@ -148,3 +148,3 @@
+     int renderer_blocked;
+-    int enable;
++    int32_t enable;
+
+--- a/include/hw/virtio/virtio.h
++++ b/include/hw/virtio/virtio.h
+@@ -68,3 +68,3 @@
+     unsigned int len;
+-    unsigned int ndescs;
++    uint32_t ndescs;
+     unsigned int out_num;
+--- a/include/io/channel-socket.h
++++ b/include/io/channel-socket.h
+@@ -45,2 +45,3 @@
+     int fd;
++#ifndef CONFIG_CTRBOOT
+     struct sockaddr_storage localAddr;
+@@ -51,2 +52,3 @@
+     ssize_t zero_copy_sent;
++#endif
+ };
+--- a/include/qemu/osdep.h
++++ b/include/qemu/osdep.h
+@@ -134,2 +134,7 @@
+ #include <signal.h>
++
++#if defined(CONFIG_CTRBOOT) && !defined(SSIZE_MAX)
++/* Newlib defines ssize_t as the signed variant of size_t. */
++#define SSIZE_MAX ((ssize_t)(SIZE_MAX >> 1))
++#endif
+
+--- a/include/qemu/sockets.h
++++ b/include/qemu/sockets.h
+@@ -4,2 +4,10 @@
+ #define QEMU_SOCKETS_H
++
++#ifdef CONFIG_CTRBOOT
++/* Socket-address types in common interfaces do not imply host sockets. */
++struct sockaddr;
++struct sockaddr_in;
++struct sockaddr_storage;
++typedef unsigned int socklen_t;
++#endif
+
+--- a/include/sysemu/os-posix.h
++++ b/include/sysemu/os-posix.h
+@@ -29,2 +29,3 @@
+ #include <sys/mman.h>
++#ifndef CONFIG_CTRBOOT
+ #include <sys/socket.h>
+@@ -35,2 +36,10 @@
+ #include <sys/un.h>
++#else
++struct in_addr {
++    uint32_t s_addr;
++};
++struct in6_addr {
++    uint8_t s6_addr[16];
++};
++#endif
+
+--- a/io/channel-command.c
++++ b/io/channel-command.c
+@@ -29,2 +29,12 @@
+
++#ifdef CONFIG_CTRBOOT
++QIOChannelCommand *
++qio_channel_command_new_spawn(const char *const argv[],
++                              int flags,
++                              Error **errp)
++{
++    error_setg_errno(errp, ENOTSUP, "Child processes are unavailable on CTR boot");
++    return NULL;
++}
++#else
+ /**
+@@ -387 +397,2 @@
+ type_init(qio_channel_command_register_types);
++#endif
+--- a/io/meson.build
++++ b/io/meson.build
+@@ -6,3 +6,2 @@
+   'channel-null.c',
+-  'channel-socket.c',
+   'channel-tls.c',
+@@ -12,3 +11,2 @@
+   'channel.c',
+-  'dns-resolver.c',
+   'net-listener.c',
+@@ -16 +14,6 @@
+ ))
++if host_os == 'ctrboot'
++  io_ss.add(files('../ctrboot/system/host/Socket.c'))
++else
++  io_ss.add(files('channel-socket.c', 'dns-resolver.c'))
++endif
+--- a/io/net-listener.c
++++ b/io/net-listener.c
+@@ -67,2 +67,6 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++#else
+     QIODNSResolver *resolver = qio_dns_resolver_get_instance();
+@@ -104,2 +108,3 @@
+     }
++#endif
+ }
+--- a/meson.build
++++ b/meson.build
+@@ -485,3 +485,5 @@
+ supported_backends = []
+-if host_os == 'windows'
++if host_os == 'ctrboot'
++  supported_backends += ['ctrboot']
++elif host_os == 'windows'
+   supported_backends += ['windows']
+@@ -789,3 +791,9 @@
+ libm = cc.find_library('m', required: false)
+-threads = dependency('threads')
++ctrboot_libdirs = []
++if host_os == 'ctrboot'
++  ctrboot_libdirs = [meson.get_external_property('ctrboot_libdir')]
++  threads = cc.find_library('ctrboot-thread', dirs: ctrboot_libdirs, required: true)
++else
++  threads = dependency('threads')
++endif
+ util = cc.find_library('util', required: false)
+@@ -2046,3 +2054,3 @@
+ if fdt_opt in ['enabled', 'system'] or (fdt_opt == 'auto' and have_system)
+-  fdt = cc.find_library('fdt', required: fdt_opt == 'system')
++  fdt = cc.find_library('fdt', dirs: ctrboot_libdirs, required: fdt_opt == 'system')
+   if fdt.found() and cc.links('''
+@@ -2418,2 +2426,3 @@
+ config_host_data.set('CONFIG_LIBUDEV', libudev.found())
++config_host_data.set('CONFIG_CTRBOOT', host_os == 'ctrboot')
+ config_host_data.set('CONFIG_LINUX', host_os == 'linux')
+@@ -4264,3 +4273,38 @@
+
+-    emulator = executable(exe_name, exe['sources'],
++    exe_sources = exe['sources']
++    exe_link_args = link_args
++    exe_link_depends = [block_syms, qemu_syms]
++    exe_includes = []
++    if host_os == 'ctrboot' and exe_name in ['qemu-system-i386', 'qemu-system-x86_64']
++      c_args = c_args + ['-DCTRBOOT_QEMU_NAME="' + exe_name + '"']
++
++      ctrboot_layout = files('ctrboot/system/host/Payload.ld')
++      exe_sources += files(
++        'ctrboot/platform/arm11/Start.S',
++        'ctrboot/platform/arm11/Display.c',
++        'ctrboot/platform/arm11/SdFat.c',
++        'ctrboot/config/diagnostic.c',
++        'ctrboot/system/host/Boot.c',
++        'ctrboot/system/host/Main.c',
++        'ctrboot/system/host/Clock.c',
++        'ctrboot/system/host/Multicore.c',
++        'ctrboot/system/host/Secondary.S',
++        'ctrboot/system/host/Files.c',
++        'ctrboot/system/host/Directory.c',
++        'ctrboot/system/host/Identity.c',
++        'ctrboot/system/host/Memory.c',
++        'ctrboot/system/host/L2Cache.c',
++        'ctrboot/system/host/Mapping.c',
++        'ctrboot/system/host/NewlibLocks.c',
++        'ctrboot/system/host/Process.c',
++      )
++      exe_includes = include_directories('ctrboot/include',
++        'ctrboot/platform/arm11', 'ctrboot/config', 'ctrboot/system/host',
++        'ctrboot/system/thread')
++      exe_link_args += ['-nostartfiles',
++        '-Wl,--gc-sections,-u,__getreent,-z,noexecstack,-T,' + ctrboot_layout[0].full_path()]
++      exe_link_depends += ctrboot_layout
++    endif
++
++    emulator = executable(exe_name, exe_sources,
+                install: true,
+@@ -4269,4 +4312,5 @@
+                objects: lib.extract_all_objects(recursive: true),
+-               link_depends: [block_syms, qemu_syms],
+-               link_args: link_args,
++               include_directories: exe_includes,
++               link_depends: exe_link_depends,
++               link_args: exe_link_args,
+                win_subsystem: exe['win_subsystem'])
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -36,3 +36,3 @@
+ option('coroutine_backend', type: 'combo',
+-       choices: ['ucontext', 'sigaltstack', 'windows', 'auto'],
++       choices: ['ucontext', 'sigaltstack', 'windows', 'ctrboot', 'auto'],
+        value: 'auto', description: 'coroutine backend to use')
+--- a/nbd/nbd-internal.h
++++ b/nbd/nbd-internal.h
+@@ -17,3 +17,3 @@
+
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ #include <sys/ioctl.h>
+--- a/net/announce.c
++++ b/net/announce.c
+@@ -103,10 +103,10 @@
+     memcpy(buf + 6, mac_addr, 6); /* source MAC addr */
+-    *(uint16_t *)(buf + 12) = htons(ETH_P_RARP); /* ethertype */
++    *(uint16_t *)(buf + 12) = g_htons(ETH_P_RARP); /* ethertype */
+
+     /* RARP header. */
+-    *(uint16_t *)(buf + 14) = htons(ARP_HTYPE_ETH); /* hardware addr space */
+-    *(uint16_t *)(buf + 16) = htons(ARP_PTYPE_IP); /* protocol addr space */
++    *(uint16_t *)(buf + 14) = g_htons(ARP_HTYPE_ETH); /* hardware addr space */
++    *(uint16_t *)(buf + 16) = g_htons(ARP_PTYPE_IP); /* protocol addr space */
+     *(buf + 18) = 6; /* hardware addr length (ethernet) */
+     *(buf + 19) = 4; /* protocol addr length (IPv4) */
+-    *(uint16_t *)(buf + 20) = htons(ARP_OP_REQUEST_REV); /* opcode */
++    *(uint16_t *)(buf + 20) = g_htons(ARP_OP_REQUEST_REV); /* opcode */
+     memcpy(buf + 22, mac_addr, 6); /* source hw addr */
+--- a/net/filter-mirror.c
++++ b/net/filter-mirror.c
+@@ -61,3 +61,3 @@
+
+-    len = htonl(size);
++    len = g_htonl(size);
+     ret = qemu_chr_fe_write_all(&s->chr_out, (uint8_t *)&len, sizeof(len));
+@@ -77,3 +77,3 @@
+
+-        len = htonl(vnet_hdr_len);
++        len = g_htonl(vnet_hdr_len);
+         ret = qemu_chr_fe_write_all(&s->chr_out, (uint8_t *)&len, sizeof(len));
+--- a/net/meson.build
++++ b/net/meson.build
+@@ -12,7 +12,8 @@
+   'queue.c',
+-  'socket.c',
+-  'stream.c',
+-  'dgram.c',
+   'util.c',
+ ))
++
++if host_os != 'ctrboot'
++  system_ss.add(files('dgram.c', 'socket.c', 'stream.c'))
++endif
+
+@@ -55,3 +56,3 @@
+   system_ss.add(files('tap.c', 'tap-solaris.c'))
+-else
++elif host_os != 'ctrboot'
+   system_ss.add(files('tap.c', 'tap-stub.c'))
+--- a/net/net.c
++++ b/net/net.c
+@@ -60,4 +60,3 @@
+
+-/* Net bridge is currently not supported for W32. */
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ # define CONFIG_NET_BRIDGE
+@@ -83,2 +82,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ /***********************************************************/
+@@ -142,2 +142,3 @@
+ }
++#endif
+
+@@ -1253,2 +1254,3 @@
+ #endif
++#ifndef CONFIG_CTRBOOT
+         [NET_CLIENT_DRIVER_TAP]       = net_init_tap,
+@@ -1257,2 +1259,3 @@
+         [NET_CLIENT_DRIVER_DGRAM]     = net_init_dgram,
++#endif
+ #ifdef CONFIG_VDE
+@@ -1350,2 +1353,4 @@
+     const char *available_netdevs[] = {
++        "hubport",
++#ifndef CONFIG_CTRBOOT
+         "socket",
+@@ -1353,4 +1358,4 @@
+         "dgram",
+-        "hubport",
+         "tap",
++#endif
+ #ifdef CONFIG_SLIRP
+@@ -1373,3 +1378,3 @@
+ #endif
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+         "vhost-user",
+@@ -2078,3 +2083,3 @@
+                 /* got length */
+-                rs->packet_len = ntohl(*(uint32_t *)rs->buf);
++                rs->packet_len = ldl_be_p(rs->buf);
+                 rs->index = 0;
+@@ -2099,3 +2104,3 @@
+                 /* got vnet header length */
+-                rs->vnet_hdr_len = ntohl(*(uint32_t *)rs->buf);
++                rs->vnet_hdr_len = ldl_be_p(rs->buf);
+                 rs->index = 0;
+--- a/os-posix.c
++++ b/os-posix.c
+@@ -26,2 +26,3 @@
+ #include "qemu/osdep.h"
++#ifndef CONFIG_CTRBOOT
+ #include <sys/resource.h>
+@@ -31,2 +32,3 @@
+ #include <libgen.h>
++#endif
+
+@@ -44,2 +46,3 @@
+ {
++#ifndef CONFIG_CTRBOOT
+     struct sigaction act;
+@@ -49,4 +52,6 @@
+     sigaction(SIGPIPE, &act, NULL);
+-}
+-
++#endif
++}
++
++#ifndef CONFIG_CTRBOOT
+ static void termsig_handler(int signal, siginfo_t *info, void *c)
+@@ -55,2 +60,3 @@
+ }
++#endif
+
+@@ -58,2 +64,3 @@
+ {
++#ifndef CONFIG_CTRBOOT
+     struct sigaction act;
+@@ -66,2 +73,3 @@
+     sigaction(SIGTERM, &act, NULL);
++#endif
+ }
+@@ -88,2 +96,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ /*
+@@ -197,4 +206,8 @@
+
++#endif
++
++#ifndef CONFIG_CTRBOOT
+ static int daemonize;
+ static int daemon_pipe;
++#endif
+
+@@ -202,5 +215,10 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    return false;
++#else
+     return daemonize;
+-}
+-
++#endif
++}
++
++#ifndef CONFIG_CTRBOOT
+ int os_set_daemonize(bool d)
+@@ -210,2 +228,3 @@
+ }
++#endif
+
+@@ -213,2 +232,3 @@
+ {
++#ifndef CONFIG_CTRBOOT
+     if (daemonize) {
+@@ -257,2 +277,3 @@
+     }
++#endif
+ }
+@@ -261,2 +282,3 @@
+ {
++#ifndef CONFIG_CTRBOOT
+     struct rlimit nofile;
+@@ -282,2 +304,3 @@
+     }
++#endif
+ }
+@@ -286,2 +309,3 @@
+ {
++#ifndef CONFIG_CTRBOOT
+     int fd = 0;
+@@ -322,2 +346,3 @@
+     }
++#endif
+ }
+--- a/python/scripts/mkvenv.py
++++ b/python/scripts/mkvenv.py
+@@ -86,2 +86,3 @@
+     Union,
++    cast,
+ )
+@@ -93,6 +94,5 @@
+ # outside the venv or before a potential call to ensurepip in checkpip().
+-HAVE_DISTLIB = True
++_import_ok = True
+ try:
+     import distlib.scripts
+-    import distlib.version
+ except ImportError:
+@@ -103,5 +103,34 @@
+         import pip._vendor.distlib.scripts  # noqa, pylint: disable=unused-import
+-        import pip._vendor.distlib.version  # noqa, pylint: disable=unused-import
+     except ImportError:
+-        HAVE_DISTLIB = False
++        _import_ok = False
++
++HAVE_DISTLIB = _import_ok
++
++# pip 25.2 does not vendor distlib.version, but it uses vendored
++# packaging.version
++_import_ok = True
++try:
++    import distlib.version  # pylint: disable=ungrouped-imports
++except ImportError:
++    try:
++        # pylint: disable=unused-import,ungrouped-imports
++        import pip._vendor.distlib.version  # noqa
++    except ImportError:
++        _import_ok = False
++
++HAVE_DISTLIB_VERSION = _import_ok
++
++_import_ok = True
++try:
++    # Do not bother importing non-vendored packaging, because it is not
++    # in stdlib.
++    from pip._vendor import packaging
++    # pylint: disable=unused-import
++    import pip._vendor.packaging.requirements  # noqa
++    import pip._vendor.packaging.version  # noqa
++except ImportError:
++    _import_ok = False
++
++HAVE_PACKAGING_VERSION = _import_ok
++
+
+@@ -110,3 +139,3 @@
+ # outside the venv or before a potential call to ensurepip in checkpip().
+-HAVE_TOMLLIB = True
++_import_ok = True
+ try:
+@@ -117,3 +146,5 @@
+     except ImportError:
+-        HAVE_TOMLLIB = False
++        _import_ok = False
++
++HAVE_TOMLLIB = _import_ok
+
+@@ -133,2 +164,39 @@
+     """An Exception class we can't confuse with a builtin."""
++
++
++class Matcher:
++    """Compatibility appliance for version/requirement string parsing."""
++    def __init__(self, name_and_constraint: str):
++        """Create a matcher from a requirement-like string."""
++        if HAVE_DISTLIB_VERSION:
++            self._m = distlib.version.LegacyMatcher(name_and_constraint)
++        elif HAVE_PACKAGING_VERSION:
++            self._m = packaging.requirements.Requirement(name_and_constraint)
++        else:
++            raise Ouch("found neither distlib.version nor packaging.version")
++        self.name = self._m.name
++
++    def match(self, version_str: str) -> bool:
++        """Return True if `version` satisfies the stored constraint."""
++        if HAVE_DISTLIB_VERSION:
++            return cast(
++                bool,
++                self._m.match(distlib.version.LegacyVersion(version_str))
++            )
++
++        assert HAVE_PACKAGING_VERSION
++        return cast(
++            bool,
++            self._m.specifier.contains(
++                packaging.version.Version(version_str), prereleases=True
++            )
++        )
++
++    def __str__(self) -> str:
++        """String representation delegated to the backend."""
++        return str(self._m)
++
++    def __repr__(self) -> str:
++        """Stable debug representation delegated to the backend."""
++        return repr(self._m)
+
+@@ -617,3 +685,3 @@
+     if wheels_dir:
+-        full_args += ["--find-links", f"file://{str(wheels_dir)}"]
++        full_args += ["--find-links", str(wheels_dir)]
+     full_args += list(args)
+@@ -671,3 +739,3 @@
+         constraint = _make_version_constraint(info, False)
+-        matcher = distlib.version.LegacyMatcher(name + constraint)
++        matcher = Matcher(name + constraint)
+         print(f"mkvenv: checking for {matcher}", file=sys.stderr)
+@@ -685,3 +753,3 @@
+             or not _is_system_package(dist)
+-            or not matcher.match(distlib.version.LegacyVersion(dist.version))
++            or not matcher.match(dist.version)
+         ):
+--- a/qapi/ui.json
++++ b/qapi/ui.json
+@@ -1473,2 +1473,18 @@
+ ##
++# @DisplayCtrboot:
++#
++# Options for the Nintendo 3DS LCD display.
++#
++# @stacked: Use a single 400x480 guest display spanning both LCDs.
++#     (default: off).
++# @keyboard: Reserve the lower LCD for an on-screen keyboard.
++#     Incompatible with stacked (default: off).
++#
++# Since: 10.2
++##
++{ 'struct': 'DisplayCtrboot',
++  'data': { '*stacked': 'bool', '*keyboard': 'bool' },
++  'if': 'CONFIG_CTRBOOT' }
++
++##
+ # @DisplayType:
+@@ -1506,2 +1520,4 @@
+ # @dbus: Start a D-Bus service for the display.  (Since 7.0)
++#
++# @ctrboot: Display graphical output on the Nintendo 3DS LCDs.
+ #
+@@ -1519,3 +1535,4 @@
+     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
+-    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' }
++    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
++    { 'name': 'ctrboot', 'if': 'CONFIG_CTRBOOT' }
+   ]
+@@ -1557,3 +1574,4 @@
+       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
+-      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' }
++      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
++      'ctrboot': { 'type': 'DisplayCtrboot', 'if': 'CONFIG_CTRBOOT' }
+   }
+--- a/qom/object.c
++++ b/qom/object.c
+@@ -2472,18 +2472,24 @@
+     }
+-    if (!visit_type_int32(v, "tm_year", &value.tm_year, errp)) {
++    int32_t tm_year = value.tm_year;
++    if (!visit_type_int32(v, "tm_year", &tm_year, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_mon", &value.tm_mon, errp)) {
++    int32_t tm_mon = value.tm_mon;
++    if (!visit_type_int32(v, "tm_mon", &tm_mon, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_mday", &value.tm_mday, errp)) {
++    int32_t tm_mday = value.tm_mday;
++    if (!visit_type_int32(v, "tm_mday", &tm_mday, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_hour", &value.tm_hour, errp)) {
++    int32_t tm_hour = value.tm_hour;
++    if (!visit_type_int32(v, "tm_hour", &tm_hour, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_min", &value.tm_min, errp)) {
++    int32_t tm_min = value.tm_min;
++    if (!visit_type_int32(v, "tm_min", &tm_min, errp)) {
+         goto out_end;
+     }
+-    if (!visit_type_int32(v, "tm_sec", &value.tm_sec, errp)) {
++    int32_t tm_sec = value.tm_sec;
++    if (!visit_type_int32(v, "tm_sec", &tm_sec, errp)) {
+         goto out_end;
+--- a/replay/replay-internal.h
++++ b/replay/replay-internal.h
+@@ -91,5 +91,5 @@
+     uint64_t current_icount;
+-    int instruction_count;
+-    unsigned int current_event;
+-    unsigned int data_kind;
++    int32_t instruction_count;
++    uint32_t current_event;
++    uint32_t data_kind;
+     bool has_unread_data;
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -477,3 +477,3 @@
+
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+     int err = pthread_kill(cpu->thread->thread, SIG_IPI);
+--- a/system/device_tree.c
++++ b/system/device_tree.c
+@@ -672,3 +672,3 @@
+ {
+-    int noffset, poffset, len;
++    int noffset, poffset, next_poffset, len;
+     const char *name;
+@@ -681,3 +681,5 @@
+              poffset >= 0;
+-             poffset = fdt_next_property_offset(fdt, poffset)) {
++             poffset = next_poffset) {
++            /* Save the next offset before a property can become a NOP. */
++            next_poffset = fdt_next_property_offset(fdt, poffset);
+             data = (uint8_t *)fdt_getprop_by_offset(fdt, poffset, &name, &len);
+@@ -685,5 +687,13 @@
+                 continue;
++#ifdef CONFIG_CTRBOOT
++            if (qemu_guest_getrandom(data, len, NULL) &&
++                fdt_nop_property(fdt, noffset, name)) {
++                error_report("could not remove DTB rng-seed");
++                exit(1);
++            }
++#else
+             qemu_guest_getrandom_nofail(data, len);
+-        }
+-    }
+-}
++#endif
++        }
++    }
++}
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -1426,3 +1426,3 @@
+                    " must be multiples of page size 0x%zx",
+-                   offset, block->page_size);
++                   (uint64_t)offset, block->page_size);
+         return NULL;
+--- a/system/vl.c
++++ b/system/vl.c
+@@ -25,2 +25,5 @@
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+ #include "qemu/help-texts.h"
+@@ -2717,2 +2720,5 @@
+
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("CREATING GUEST BOARD");
++#endif
+     qemu_init_board();
+@@ -3586,3 +3592,3 @@
+                 break;
+-#if defined(CONFIG_POSIX)
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+             case QEMU_OPTION_runas:
+@@ -3666,2 +3672,5 @@
+
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("INIT QEMU EVENT LOOP");
++#endif
+     qemu_init_main_loop(&error_fatal);
+@@ -3695,2 +3704,5 @@
+      */
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("INITIALIZING TCG");
++#endif
+     configure_accelerators(argv[0]);
+@@ -3754,2 +3766,5 @@
+     }
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("STARTING DISPLAY");
++#endif
+     qemu_init_displays();
+--- a/target/i386/ops_sse.h
++++ b/target/i386/ops_sse.h
+@@ -2364,3 +2364,3 @@
+ void glue(helper_vpgatherdd, SUFFIX)(CPUX86State *env,
+-        Reg *d, Reg *v, Reg *s, target_ulong a0, unsigned scale)
++        Reg *d, Reg *v, Reg *s, target_ulong a0, uint32_t scale)
+ {
+@@ -2378,3 +2378,3 @@
+ void glue(helper_vpgatherdq, SUFFIX)(CPUX86State *env,
+-        Reg *d, Reg *v, Reg *s, target_ulong a0, unsigned scale)
++        Reg *d, Reg *v, Reg *s, target_ulong a0, uint32_t scale)
+ {
+@@ -2392,3 +2392,3 @@
+ void glue(helper_vpgatherqd, SUFFIX)(CPUX86State *env,
+-        Reg *d, Reg *v, Reg *s, target_ulong a0, unsigned scale)
++        Reg *d, Reg *v, Reg *s, target_ulong a0, uint32_t scale)
+ {
+@@ -2410,3 +2410,3 @@
+ void glue(helper_vpgatherqq, SUFFIX)(CPUX86State *env,
+-        Reg *d, Reg *v, Reg *s, target_ulong a0, unsigned scale)
++        Reg *d, Reg *v, Reg *s, target_ulong a0, uint32_t scale)
+ {
+--- a/tcg/arm/tcg-target.c.inc
++++ b/tcg/arm/tcg-target.c.inc
+@@ -1433,2 +1433,6 @@
+     h->aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, false);
++#ifdef CONFIG_CTRBOOT
++    /* Unaligned host accesses can fault when the ARM11 MMU is disabled. */
++    h->aa.align = MAX(h->aa.align, opc & MO_SIZE);
++#endif
+     a_mask = (1 << h->aa.align) - 1;
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -36,2 +36,5 @@
+ #include "host/cpuinfo.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+
+@@ -497,3 +500,19 @@
+
+-#ifdef USE_STATIC_CODE_GEN_BUFFER
++#ifdef CONFIG_CTRBOOT
++static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
++{
++    if (splitwx > 0) {
++        error_setg(errp, "jit split-wx not supported on this host");
++        return -1;
++    }
++    void *buf = ctr_host_alloc_pages(size, qemu_real_host_page_size());
++    if (!buf) {
++        error_setg_errno(errp, errno, "allocate %zu bytes for jit buffer", size);
++        return -1;
++    }
++    region.start_aligned = buf;
++    region.total_size = size;
++    return PROT_READ | PROT_WRITE | PROT_EXEC;
++}
++#elif defined(USE_STATIC_CODE_GEN_BUFFER)
+ static uint8_t static_code_gen_buffer[DEFAULT_CODE_GEN_BUFFER_SIZE]
+@@ -758,2 +777,7 @@
+     /* Size the buffer.  */
++#ifdef CONFIG_CTRBOOT
++    if (tb_size == 0) {
++        tb_size = 8 * MiB;
++    }
++#endif
+     if (tb_size == 0) {
+@@ -846,2 +870,3 @@
+         }
++#ifndef CONFIG_CTRBOOT
+         if (have_prot != 0) {
+@@ -850,2 +875,3 @@
+         }
++#endif
+     }
+--- a/ui/dmabuf.c
++++ b/ui/dmabuf.c
+@@ -35,3 +35,3 @@
+                             uint32_t backing_height, uint32_t fourcc,
+-                            uint64_t modifier, int32_t dmabuf_fd,
++                            uint64_t modifier, int dmabuf_fd,
+                             bool allow_fences, bool y0_top) {
+--- a/ui/input-barrier.c
++++ b/ui/input-barrier.c
+@@ -139,3 +139,3 @@
+     }                                \
+-    x = ntohs(*(short *)p);          \
++    x = g_ntohs(*(short *)p);          \
+     p += size;                       \
+@@ -150,3 +150,3 @@
+     }                                \
+-    *(short *)p = htons(x);          \
++    *(short *)p = g_htons(x);          \
+     p += size;                       \
+@@ -161,3 +161,3 @@
+     }                                \
+-    x = ntohl(*(int *)p);            \
++    x = g_ntohl(*(int *)p);            \
+     p += size;                       \
+@@ -172,3 +172,3 @@
+     }                                \
+-    *(int *)p = htonl(x);            \
++    *(int *)p = g_htonl(x);            \
+     p += size;                       \
+@@ -194,3 +194,3 @@
+     }                                \
+-    *(int *)p = htonl(size);         \
++    *(int *)p = g_htonl(size);         \
+     p += sizeof(size);               \
+@@ -214,3 +214,3 @@
+
+-    len = ntohl(len);
++    len = g_ntohl(len);
+     if (len > MAX_HELLO_LENGTH) {
+@@ -262,3 +262,3 @@
+             /* it's a string, restore endianness */
+-            msg->set.option[i].id = htonl(msg->set.option[i].id);
++            msg->set.option[i].id = g_htonl(msg->set.option[i].id);
+             msg->set.option[i].nul = 0;
+--- a/ui/meson.build
++++ b/ui/meson.build
+@@ -27,2 +27,8 @@
+ system_ss.add(when: spice_protocol, if_true: files('vdagent.c'))
++
++if host_os == 'ctrboot'
++  system_ss.add(files('../ctrboot/system/host/DisplayBackend.c',
++                      '../ctrboot/system/host/Input.c',
++                      '../ctrboot/system/host/Keyboard.c'))
++endif
+
+--- a/ui/qemu-pixman.c
++++ b/ui/qemu-pixman.c
+@@ -279,2 +279,11 @@
+     return qemu_win32_map_alloc(size, handle, errp);
++#elif defined(CONFIG_CTRBOOT)
++    /* LCD scanout reads private pixels directly. */
++    void *pixels = g_try_malloc0(size);
++
++    *handle = SHAREABLE_NONE;
++    if (!pixels) {
++        error_setg(errp, "Failed to allocate image");
++    }
++    return pixels;
+ #else
+@@ -290,2 +299,4 @@
+     qemu_win32_map_free(ptr, handle, &error_warn);
++#elif defined(CONFIG_CTRBOOT)
++    g_free(ptr);
+ #else
+@@ -300,3 +311,4 @@
+     void *ptr = pixman_image_get_data(image);
+-    size_t size = pixman_image_get_height(image) * pixman_image_get_stride(image);
++    size_t size = (size_t)pixman_image_get_height(image) *
++                  pixman_image_get_stride(image);
+
+@@ -316,3 +328,3 @@
+     ERRP_GUARD();
+-    size_t size = height * rowstride_bytes;
++    size_t size = (size_t)height * rowstride_bytes;
+     void *bits = NULL;
+@@ -321,2 +333,10 @@
+     g_return_val_if_fail(handle != NULL, false);
++
++#ifdef CONFIG_CTRBOOT
++    if (height <= 0 || rowstride_bytes <= 0 ||
++        (size_t)height > SIZE_MAX / rowstride_bytes) {
++        error_setg(errp, "Invalid image dimensions or stride");
++        return false;
++    }
++#endif
+
+--- a/util/cacheflush.c
++++ b/util/cacheflush.c
+@@ -368,2 +368,12 @@
+
++#elif defined(CONFIG_CTRBOOT)
++#include "ctrboot/system/host/Host.h"
++
++void flush_idcache_range(uintptr_t rx, uintptr_t rw, size_t len)
++{
++    assert(rx == rw);
++    /* Freestanding ARM GCC can emit no code for its cache flush builtin. */
++    ctr_host_sync_code((void *)rx, (void *)(rx + len));
++}
++
+ #else
+--- a/util/iov.c
++++ b/util/iov.c
+@@ -98,3 +98,6 @@
+ {
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_CTRBOOT)
++    errno = ENOTSUP;
++    return -1;
++#elif defined(CONFIG_POSIX)
+     ssize_t ret;
+--- a/util/main-loop.c
++++ b/util/main-loop.c
+@@ -41,3 +41,3 @@
+
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+
+@@ -122,3 +122,3 @@
+
+-#else /* _WIN32 */
++#else /* no host signalfd */
+
+--- a/util/memalign.c
++++ b/util/memalign.c
+@@ -27,2 +27,5 @@
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include <malloc.h>
++#endif
+ #include "qemu/host-utils.h"
+@@ -61,3 +64,3 @@
+     ptr = valloc(size);
+-#elif defined(CONFIG_MEMALIGN)
++#elif defined(CONFIG_MEMALIGN) || defined(CONFIG_CTRBOOT)
+     ptr = memalign(alignment, size);
+--- a/util/meson.build
++++ b/util/meson.build
+@@ -84,3 +84,7 @@
+   util_ss.add(files('qemu-coroutine.c', 'qemu-coroutine-lock.c', 'qemu-coroutine-io.c'))
+-  util_ss.add(files(f'coroutine-@coroutine_backend@.c'))
++  if coroutine_backend == 'ctrboot'
++    util_ss.add(files('../ctrboot/system/thread/Coroutine.c'))
++  else
++    util_ss.add(files(f'coroutine-@coroutine_backend@.c'))
++  endif
+   util_ss.add(files('thread-pool.c', 'qemu-timer.c'))
+--- a/util/mmap-alloc.c
++++ b/util/mmap-alloc.c
+@@ -83,2 +83,22 @@
+
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++
++void *qemu_ram_mmap(int fd, size_t size, size_t align,
++                   uint32_t qemu_map_flags, off_t map_offset)
++{
++    if (qemu_map_flags & ~(QEMU_MAP_SHARED | QEMU_MAP_READONLY) ||
++        (fd >= 0 && (qemu_map_flags & QEMU_MAP_SHARED))) {
++        errno = ENOTSUP;
++        return MAP_FAILED;
++    }
++    void *ptr = ctr_host_copy_mapping(fd, map_offset, size, align);
++    return ptr ? ptr : MAP_FAILED;
++}
++
++void qemu_ram_munmap(int fd, void *ptr, size_t size)
++{
++    ctr_host_free_pages(ptr);
++}
++#else
+ #define OVERCOMMIT_MEMORY_PATH "/proc/sys/vm/overcommit_memory"
+@@ -303 +323,2 @@
+ }
++#endif /* CONFIG_CTRBOOT */
+--- a/util/osdep.c
++++ b/util/osdep.c
+@@ -37,3 +37,6 @@
+ {
+-#if defined(SOL_TCP) && defined(TCP_CORK)
++#if defined(CONFIG_CTRBOOT)
++    errno = ENOTSUP;
++    return -1;
++#elif defined(SOL_TCP) && defined(TCP_CORK)
+     return setsockopt(fd, SOL_TCP, TCP_CORK, &v, sizeof(v));
+@@ -46,4 +49,9 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int v = 1;
+     return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, sizeof(v));
++#endif
+ }
+@@ -458,2 +466,6 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int ret;
+@@ -472,2 +484,3 @@
+     return ret;
++#endif
+ }
+@@ -479,2 +492,6 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int ret;
+@@ -493,2 +510,3 @@
+     return ret;
++#endif
+ }
+@@ -497,2 +515,8 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    if (count) {
++        errno = ENOTSUP;
++    }
++    return 0;
++#else
+     ssize_t ret = 0;
+@@ -515,2 +539,3 @@
+     return total;
++#endif
+ }
+--- a/util/oslib-posix.c
++++ b/util/oslib-posix.c
+@@ -29,3 +29,5 @@
+ #include "qemu/osdep.h"
++#ifndef CONFIG_CTRBOOT
+ #include <termios.h>
++#endif
+
+@@ -62,2 +64,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ #define MAX_MEM_PREALLOC_THREAD_COUNT 16
+@@ -94,2 +97,3 @@
+ static QemuCond page_cond;
++#endif
+
+@@ -115,3 +119,8 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOSYS;
++    return -1;
++#else
+     return daemon(nochdir, noclose);
++#endif
+ }
+@@ -236,2 +245,6 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int val = 1, ret;
+@@ -244,2 +257,3 @@
+     return ret;
++#endif
+ }
+@@ -257,2 +271,6 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOTSUP;
++    return -1;
++#else
+     int ret;
+@@ -272,2 +290,3 @@
+     return ret;
++#endif
+ }
+@@ -280,2 +299,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ void qemu_set_tty_echo(int fd, bool echo)
+@@ -294,3 +314,5 @@
+ }
+-
++#endif
++
++#ifndef CONFIG_CTRBOOT
+ #ifdef CONFIG_LINUX
+@@ -632,2 +654,15 @@
+ }
++#else
++bool qemu_prealloc_mem(int fd, char *area, size_t sz, int max_threads,
++                       ThreadContext *tc, bool async, Error **errp)
++{
++    /* The host initializes the entire allocation before returning RAM. */
++    return true;
++}
++
++bool qemu_finish_async_prealloc_mem(Error **errp)
++{
++    return true;
++}
++#endif
+
+@@ -736,2 +771,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ /*
+@@ -776,2 +812,3 @@
+ }
++#endif
+
+@@ -794,2 +831,7 @@
+ {
++#ifdef CONFIG_CTRBOOT
++    /* File-backed mappings are private copies. */
++    errno = ENOTSUP;
++    return -1;
++#else
+     size_t align_mask = ~(qemu_real_host_page_size() - 1);
+@@ -808,2 +850,3 @@
+     return msync(addr, length, MS_SYNC);
++#endif
+ }
+--- a/util/qemu-progress.c
++++ b/util/qemu-progress.c
+@@ -60,3 +60,3 @@
+
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+ static void sigusr_print(int signal)
+@@ -81,3 +81,3 @@
+ {
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+     struct sigaction action;
+--- a/util/qemu-sockets.c
++++ b/util/qemu-sockets.c
+@@ -34,2 +34,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ #ifndef AI_ADDRCONFIG
+@@ -593,2 +594,17 @@
+
++
++#else
++
++bool fd_is_socket(int fd)
++{
++    return false;
++}
++
++int inet_connect_saddr(InetSocketAddress *addr, Error **errp)
++{
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++#endif
++
+ /* compatibility wrapper */
+@@ -620,3 +636,2 @@
+ }
+-
+ int inet_parse(InetSocketAddress *addr, const char *str, Error **errp)
+@@ -855,2 +870,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ static bool saddr_is_abstract(UnixSocketAddress *saddr)
+@@ -1050,2 +1066,16 @@
+ }
++#else
++
++int unix_listen(const char *str, Error **errp)
++{
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++
++int unix_connect(const char *path, Error **errp)
++{
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++#endif
+
+@@ -1116,2 +1146,3 @@
+
++#ifndef CONFIG_CTRBOOT
+ static int socket_get_fd(const char *fdstr, Error **errp)
+@@ -1400,3 +1431,14 @@
+ }
+-
++#else
++
++int socket_address_parse_named_fd(SocketAddress *addr, Error **errp)
++{
++    if (addr->type != SOCKET_ADDRESS_TYPE_FD) {
++        return 0;
++    }
++
++    error_setg(errp, "Host sockets are unavailable on CTR boot");
++    return -1;
++}
++#endif
+
+--- a/util/rcu.c
++++ b/util/rcu.c
+@@ -432,3 +432,3 @@
+
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+ static void rcu_init_lock(void)
+@@ -467,3 +467,3 @@
+     smp_mb_global_init();
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+     pthread_atfork(rcu_init_lock, rcu_init_unlock, rcu_init_child);

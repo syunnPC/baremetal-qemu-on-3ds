@@ -1,0 +1,14 @@
+--- a/block/meson.build
++++ b/block/meson.build
+@@ -84,7 +84,10 @@ if get_option('parallels').allowed()
+   block_ss.add(files('parallels.c', 'parallels-ext.c'))
+ endif
+ 
+-if host_os == 'windows'
++if host_os == 'ctrboot'
++  block_ss.add(files('../ctrboot/system/host/Block.c'),
++               declare_dependency(include_directories: include_directories('../ctrboot/platform/arm11')))
++elif host_os == 'windows'
+   block_ss.add(files('file-win32.c', 'win32-aio.c'))
+ else
+   block_ss.add(files('file-posix.c'), coref, iokit)

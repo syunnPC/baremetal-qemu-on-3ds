@@ -1,0 +1,569 @@
+--- a/util/oslib-posix.c
++++ b/util/oslib-posix.c
+@@ -63,6 +63,7 @@
+ #include "qemu/memalign.h"
+ #include "qemu/mmap-alloc.h"
+ 
++#ifndef CONFIG_CTRBOOT
+ #define MAX_MEM_PREALLOC_THREAD_COUNT 16
+ 
+ struct MemsetThread;
+@@ -95,6 +96,7 @@
+ 
+ static QemuMutex page_mutex;
+ static QemuCond page_cond;
++#endif
+ 
+ int qemu_get_thread_id(void)
+ {
+@@ -131,7 +133,12 @@
+ 
+ int qemu_daemon(int nochdir, int noclose)
+ {
++#ifdef CONFIG_CTRBOOT
++    errno = ENOSYS;
++    return -1;
++#else
+     return daemon(nochdir, noclose);
++#endif
+ }
+ 
+ bool qemu_write_pidfile(const char *path, Error **errp)
+@@ -339,6 +346,7 @@
+ }
+ #endif
+ 
++#ifndef CONFIG_CTRBOOT
+ #ifdef CONFIG_LINUX
+ static void sigbus_handler(int signal, siginfo_t *siginfo, void *ctx)
+ #else /* CONFIG_LINUX */
+@@ -684,6 +692,19 @@
+     }
+     return rv;
+ }
++#else
++bool qemu_prealloc_mem(int fd, char *area, size_t sz, int max_threads,
++                       ThreadContext *tc, bool async, Error **errp)
++{
++    /* The host initializes the entire allocation before returning RAM. */
++    return true;
++}
++
++bool qemu_finish_async_prealloc_mem(Error **errp)
++{
++    return true;
++}
++#endif
+ 
+ char *qemu_get_pid_name(pid_t pid)
+ {
+@@ -788,6 +809,7 @@
+     munmap(stack, sz);
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ /*
+  * Disable CFI checks.
+  * We are going to call a signal handler directly. Such handler may or may not
+@@ -828,6 +850,7 @@
+     }
+     action->sa_sigaction(info->ssi_signo, &si, NULL);
+ }
++#endif
+ 
+ size_t qemu_get_host_physmem(void)
+ {
+@@ -846,6 +869,11 @@
+ 
+ int qemu_msync(void *addr, size_t length, int fd)
+ {
++#ifdef CONFIG_CTRBOOT
++    /* File-backed mappings are private copies. */
++    errno = ENOTSUP;
++    return -1;
++#else
+     size_t align_mask = ~(qemu_real_host_page_size() - 1);
+ 
+     /**
+@@ -860,6 +888,7 @@
+     addr = (void *)((uintptr_t)addr & align_mask);
+ 
+     return msync(addr, length, MS_SYNC);
++#endif
+ }
+ 
+ static bool qemu_close_all_open_fd_proc(const int *skip, unsigned int nskip)
+@@ -988,6 +1017,10 @@
+ 
+ int qemu_shm_alloc(size_t size, Error **errp)
+ {
++#ifdef CONFIG_CTRBOOT
++    error_setg_errno(errp, ENOTSUP, "Shared memory is unavailable on CTR boot");
++    return -1;
++#else
+     g_autoptr(GString) shm_name = g_string_new(NULL);
+     int fd, oflag, cur_sequence;
+     static int sequence;
+@@ -1036,4 +1069,5 @@
+     }
+ 
+     return fd;
+-}
++#endif
++}
+--- a/os-posix.c
++++ b/os-posix.c
+@@ -24,11 +24,13 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifndef CONFIG_CTRBOOT
+ #include <sys/resource.h>
+ #include <sys/wait.h>
+ #include <pwd.h>
+ #include <grp.h>
+ #include <libgen.h>
++#endif
+ 
+ #include "qemu/error-report.h"
+ #include "qemu/log.h"
+@@ -42,20 +44,25 @@
+ 
+ void os_setup_early_signal_handling(void)
+ {
++#ifndef CONFIG_CTRBOOT
+     struct sigaction act;
+     sigfillset(&act.sa_mask);
+     act.sa_flags = 0;
+     act.sa_handler = SIG_IGN;
+     sigaction(SIGPIPE, &act, NULL);
+-}
+-
++#endif
++}
++
++#ifndef CONFIG_CTRBOOT
+ static void termsig_handler(int signal, siginfo_t *info, void *c)
+ {
+     qemu_system_killed(info->si_signo, info->si_pid);
+ }
++#endif
+ 
+ void os_setup_signal_handling(void)
+ {
++#ifndef CONFIG_CTRBOOT
+     struct sigaction act;
+ 
+     memset(&act, 0, sizeof(act));
+@@ -64,6 +71,7 @@
+     sigaction(SIGINT,  &act, NULL);
+     sigaction(SIGHUP,  &act, NULL);
+     sigaction(SIGTERM, &act, NULL);
++#endif
+ }
+ 
+ void os_set_proc_name(const char *s)
+@@ -86,6 +94,7 @@
+ }
+ 
+ 
++#ifndef CONFIG_CTRBOOT
+ /*
+  * Must set all three of these at once.
+  * Legal combinations are              unset   by name   by uid
+@@ -195,22 +204,33 @@
+ }
+ 
+ 
++#endif
++
++#ifndef CONFIG_CTRBOOT
+ static int daemonize;
+ static int daemon_pipe;
++#endif
+ 
+ bool is_daemonized(void)
+ {
++#ifdef CONFIG_CTRBOOT
++    return false;
++#else
+     return daemonize;
+-}
+-
++#endif
++}
++
++#ifndef CONFIG_CTRBOOT
+ int os_set_daemonize(bool d)
+ {
+     daemonize = d;
+     return 0;
+ }
++#endif
+ 
+ void os_daemonize(void)
+ {
++#ifndef CONFIG_CTRBOOT
+     if (daemonize) {
+         pid_t pid;
+         int fds[2];
+@@ -255,10 +275,12 @@
+         signal(SIGTTOU, SIG_IGN);
+         signal(SIGTTIN, SIG_IGN);
+     }
++#endif
+ }
+ 
+ void os_setup_limits(void)
+ {
++#ifndef CONFIG_CTRBOOT
+     struct rlimit nofile;
+ 
+     if (getrlimit(RLIMIT_NOFILE, &nofile) < 0) {
+@@ -280,10 +302,12 @@
+         warn_report("unable to set NOFILE limit: %s", strerror(errno));
+         return;
+     }
++#endif
+ }
+ 
+ void os_setup_post(void)
+ {
++#ifndef CONFIG_CTRBOOT
+     int fd = 0;
+ 
+     if (daemonize) {
+@@ -320,6 +344,7 @@
+             exit(1);
+         }
+     }
++#endif
+ }
+ 
+ void os_set_line_buffering(void)
+--- a/system/vl.c
++++ b/system/vl.c
+@@ -3676,7 +3676,7 @@
+             case QEMU_OPTION_nouserconfig:
+                 /* Nothing to be parsed here. Especially, do not error out below. */
+                 break;
+-#if defined(CONFIG_POSIX) && !defined(EMSCRIPTEN)
++#if defined(CONFIG_POSIX) && !defined(EMSCRIPTEN) && !defined(CONFIG_CTRBOOT)
+             case QEMU_OPTION_daemonize:
+                 os_set_daemonize(true);
+                 break;
+--- a/include/qemu/osdep.h
++++ b/include/qemu/osdep.h
+@@ -132,6 +132,11 @@
+  * because it is redefined there. */
+ #include <setjmp.h>
+ #include <signal.h>
++
++#if defined(CONFIG_CTRBOOT) && !defined(SSIZE_MAX)
++/* Newlib defines ssize_t as the signed variant of size_t. */
++#define SSIZE_MAX ((ssize_t)(SIZE_MAX >> 1))
++#endif
+ 
+ /*
+  * Avoid conflict with linux/arch/powerpc/include/uapi/asm/elf.h, included
+--- a/util/qemu-progress.c
++++ b/util/qemu-progress.c
+@@ -58,7 +58,7 @@
+     state.end = progress_simple_end;
+ }
+ 
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+ static void sigusr_print(int signal)
+ {
+     print_pending = 1;
+@@ -79,7 +79,7 @@
+ 
+ static void progress_dummy_init(void)
+ {
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+     struct sigaction action;
+     sigset_t set;
+ 
+--- a/gdbstub/system.c
++++ b/gdbstub/system.c
+@@ -216,7 +216,7 @@
+     cpu_single_step(cpu, 0);
+ }
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ static void gdb_sigterm_handler(int signal)
+ {
+     if (runstate_is_running()) {
+@@ -360,7 +360,7 @@
+             /* enforce required TCP attributes */
+             g_string_append_printf(cs, ",wait=off,nodelay=on,server=on");
+         }
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+         else if (strcmp(device, "stdio") == 0) {
+             struct sigaction act;
+ 
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -485,7 +485,7 @@
+     }
+     qatomic_set(&cpu->thread_kicked, true);
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+     int err = pthread_kill(cpu->thread->thread, SIG_IPI);
+     if (err && err != ESRCH) {
+         fprintf(stderr, "qemu:%s: %s", __func__, strerror(err));
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -486,7 +486,7 @@
+     int nr_threads;
+ 
+     struct QemuThread *thread;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(CONFIG_CTRBOOT)
+     QemuSemaphore sem;
+ #endif
+     int thread_id;
+--- a/accel/dummy-cpus.c
++++ b/accel/dummy-cpus.c
+@@ -30,7 +30,7 @@
+     cpu->thread_id = qemu_get_thread_id();
+     current_cpu = cpu;
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+     sigset_t waitset;
+     int r;
+ 
+@@ -45,7 +45,7 @@
+     do {
+         qemu_process_cpu_events(cpu);
+         bql_unlock();
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+         do {
+             int sig;
+             r = sigwait(&waitset, &sig);
+@@ -71,9 +71,9 @@
+ 
+     snprintf(thread_name, VCPU_THREAD_NAME_SIZE, "CPU %d/DUMMY",
+              cpu->cpu_index);
++#if defined(_WIN32) || defined(CONFIG_CTRBOOT)
++    qemu_sem_init(&cpu->sem, 0);
++#endif
+     qemu_thread_create(cpu->thread, thread_name, dummy_cpu_thread_fn, cpu,
+                        QEMU_THREAD_JOINABLE);
+-#ifdef _WIN32
+-    qemu_sem_init(&cpu->sem, 0);
+-#endif
+ }
+--- a/util/rcu.c
++++ b/util/rcu.c
+@@ -453,7 +453,7 @@
+     atfork_depth--;
+ }
+ 
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+ static void rcu_init_lock(void)
+ {
+     if (atfork_depth < 1) {
+@@ -488,7 +488,7 @@
+ static void __attribute__((__constructor__)) rcu_init(void)
+ {
+     smp_mb_global_init();
+-#ifdef CONFIG_POSIX
++#if defined(CONFIG_POSIX) && !defined(CONFIG_CTRBOOT)
+     pthread_atfork(rcu_init_lock, rcu_init_unlock, rcu_init_child);
+ #endif
+     rcu_init_complete();
+--- a/crypto/pbkdf.c
++++ b/crypto/pbkdf.c
+@@ -69,7 +69,7 @@
+     *val_ms = ((info.user_time.seconds * 1000ll) +
+                (info.user_time.microseconds / 1000));
+     return 0;
+-#elif defined(RUSAGE_THREAD)
++#elif defined(RUSAGE_THREAD) && !defined(CONFIG_CTRBOOT)
+     struct rusage ru;
+     if (getrusage(RUSAGE_THREAD, &ru) < 0) {
+         error_setg_errno(errp, errno, "Unable to get thread CPU usage");
+--- a/io/channel-command.c
++++ b/io/channel-command.c
+@@ -27,6 +27,16 @@
+ #include "qemu/sockets.h"
+ #include "trace.h"
+ 
++#ifdef CONFIG_CTRBOOT
++QIOChannelCommand *
++qio_channel_command_new_spawn(const char *const argv[],
++                              int flags,
++                              Error **errp)
++{
++    error_setg_errno(errp, ENOTSUP, "Child processes are unavailable on CTR boot");
++    return NULL;
++}
++#else
+ /**
+  * qio_channel_command_new_pid:
+  * @writefd: the FD connected to the command's stdin
+@@ -388,3 +398,4 @@
+ }
+ 
+ type_init(qio_channel_command_register_types);
++#endif
+--- a/migration/cpr-exec.c
++++ b/migration/cpr-exec.c
+@@ -71,7 +71,11 @@
+ 
+ bool cpr_exec_has_state(void)
+ {
++#ifdef CONFIG_CTRBOOT
++    return false;
++#else
+     return g_getenv(CPR_EXEC_STATE_NAME) != NULL;
++#endif
+ }
+ 
+ void cpr_exec_unpersist_state(void)
+@@ -91,6 +95,9 @@
+ 
+ #ifdef CONFIG_LINUX
+     mfd = qemu_memfd_create(CPR_EXEC_STATE_NAME, 0, false, 0, 0, errp);
++#elif defined(CONFIG_CTRBOOT)
++    error_setg_errno(errp, ENOTSUP, "CPR exec is unavailable on CTR boot");
++    return NULL;
+ #else
+     mfd = -1;
+ #endif
+@@ -110,28 +117,31 @@
+     return qemu_file_new_fd_input(mfd, CPR_EXEC_STATE_NAME);
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ static bool preserve_fd(int fd)
+ {
+     qemu_clear_cloexec(fd);
+     return true;
+ }
+-
++#endif
+ static bool unpreserve_fd(int fd)
+ {
+     qemu_set_cloexec(fd);
+     return true;
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ static void cpr_exec_preserve_fds(void)
+ {
+     cpr_walk_fd(preserve_fd);
+ }
+-
++#endif
+ void cpr_exec_unpreserve_fds(void)
+ {
+     cpr_walk_fd(unpreserve_fd);
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ static void cpr_exec_cb(void *opaque)
+ {
+     MigrationState *s = migrate_get_current();
+@@ -191,11 +201,14 @@
+     }
+     return 0;
+ }
++#endif
+ 
+ void cpr_exec_init(void)
+ {
++#ifndef CONFIG_CTRBOOT
+     static NotifierWithReturn exec_notifier;
+ 
+     migration_add_notifier_mode(&exec_notifier, cpr_exec_notifier,
+                                 MIG_MODE_CPR_EXEC);
+-}
++#endif
++}
+--- a/system/vl.c
++++ b/system/vl.c
+@@ -24,4 +24,7 @@
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+ #include "qemu/help-texts.h"
+ #include "qemu/datadir.h"
+@@ -2808,4 +2811,7 @@
+     }
+ 
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("CREATING GUEST BOARD");
++#endif
+     qemu_init_board();
+     qemu_create_cli_devices();
+@@ -3756,4 +3762,7 @@
+     trace_init_file();
+ 
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("INIT QEMU EVENT LOOP");
++#endif
+     qemu_init_main_loop(&error_fatal);
+     cpu_timers_init();
+@@ -3791,4 +3800,7 @@
+      * after qemu_apply_machine_options.
+      */
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("INITIALIZING TCG");
++#endif
+     configure_accelerators(argv[0]);
+     phase_advance(PHASE_ACCEL_CREATED);
+@@ -3850,4 +3862,7 @@
+         qmp_x_exit_preconfig(&error_fatal);
+     }
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("STARTING DISPLAY");
++#endif
+     qemu_init_displays();
+     accel_setup_post(current_machine);
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -27,4 +27,5 @@
+ #ifdef CONFIG_CTRBOOT
+ #include "ctrboot/system/thread/Thread.h"
++#include "ctrboot/system/host/Host.h"
+ #endif
+ #include "qemu/lockable.h"
+@@ -211,4 +212,7 @@
+     }
+ 
++#ifdef CONFIG_CTRBOOT
++    ctr_host_boot_progress("GUEST VCPU RUNNING");
++#endif
+     rr_start_kick_timer();
+ 
+--- a/util/cacheflush.c
++++ b/util/cacheflush.c
+@@ -371,6 +371,16 @@
+     }
+ }
+
++#elif defined(CONFIG_CTRBOOT)
++#include "ctrboot/system/host/Host.h"
++
++void flush_idcache_range(uintptr_t rx, uintptr_t rw, size_t len)
++{
++    assert(rx == rw);
++    /* Freestanding ARM GCC can emit no code for its cache flush builtin. */
++    ctr_host_sync_code((void *)rx, (void *)(rx + len));
++}
++
+ #else
+
+ void flush_idcache_range(uintptr_t rx, uintptr_t rw, size_t len)

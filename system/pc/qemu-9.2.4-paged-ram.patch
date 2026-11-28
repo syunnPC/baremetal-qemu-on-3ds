@@ -1,0 +1,139 @@
+diff --git a/hw/i386/meson.build b/hw/i386/meson.build
+index 10bdfde..ea12219 100644
+--- a/hw/i386/meson.build
++++ b/hw/i386/meson.build
+@@ -1,4 +1,8 @@
+ i386_ss = ss.source_set()
++if host_os == 'ctrboot'
++  i386_ss.add(when: 'CONFIG_I440FX',
++              if_true: files('../../ctrboot/system/host/PagedRam.c'))
++endif
+ i386_ss.add(files(
+   'fw_cfg.c',
+   'e820_memory_layout.c',
+diff --git a/hw/i386/pc.c b/hw/i386/pc.c
+index 9b89b51..18f84ea 100644
+--- a/hw/i386/pc.c
++++ b/hw/i386/pc.c
+@@ -1602,6 +1602,28 @@ static void pc_machine_set_smbios_ep(Object *obj, Visitor *v, const char *name,
+     visit_type_SmbiosEntryPointType(v, name, &pcms->smbios_entry_point_type, errp);
+ }
+
++#ifdef CONFIG_CTRBOOT
++static void pc_machine_get_paged_ram_size(Object *obj, Visitor *v,
++                                          const char *name, void *opaque,
++                                          Error **errp)
++{
++    uint64_t size = PC_MACHINE(obj)->paged_ram_size;
++
++    visit_type_size(v, name, &size, errp);
++}
++
++static void pc_machine_set_paged_ram_size(Object *obj, Visitor *v,
++                                          const char *name, void *opaque,
++                                          Error **errp)
++{
++    uint64_t size;
++
++    if (visit_type_size(v, name, &size, errp)) {
++        PC_MACHINE(obj)->paged_ram_size = size;
++    }
++}
++#endif
++
+ static void pc_machine_get_max_ram_below_4g(Object *obj, Visitor *v,
+                                             const char *name, void *opaque,
+                                             Error **errp)
+@@ -1796,6 +1818,13 @@ static void pc_machine_class_init(ObjectClass *oc, void *data)
+     mc->default_ram_id = "pc.ram";
+     pcmc->default_smbios_ep_type = SMBIOS_ENTRY_POINT_TYPE_AUTO;
+
++#ifdef CONFIG_CTRBOOT
++    object_class_property_add(oc, "paged-ram", "size",
++        pc_machine_get_paged_ram_size, pc_machine_set_paged_ram_size, NULL, NULL);
++    object_class_property_set_description(oc, "paged-ram",
++        "Total guest RAM with the region beyond -m backed by automatic CTRBOOT.SWP on SD");
++#endif
++
+     object_class_property_add(oc, PC_MACHINE_MAX_RAM_BELOW_4G, "size",
+         pc_machine_get_max_ram_below_4g, pc_machine_set_max_ram_below_4g,
+         NULL, NULL);
+diff --git a/hw/i386/pc_piix.c b/hw/i386/pc_piix.c
+index 2bf6865..799a452 100644
+--- a/hw/i386/pc_piix.c
++++ b/hw/i386/pc_piix.c
+@@ -23,6 +23,9 @@
+  */
+
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/PagedRam.h"
++#endif
+ #include CONFIG_DEVICES
+
+ #include "qemu/units.h"
+@@ -118,6 +121,50 @@ static void pc_init1(MachineState *machine, const char *pci_type)
+     ram_addr_t lowmem;
+     uint64_t hole64_size = 0;
+
++#ifdef CONFIG_CTRBOOT
++    if (pcms->paged_ram_size) {
++        uint64_t resident = machine->ram_size;
++        uint64_t total = pcms->paged_ram_size;
++        uint64_t high_size = 8 * MiB;
++        uint64_t low_size = resident - high_size;
++        Object *owner = OBJECT(machine);
++        MemoryRegion *combined, *cold, *low, *high;
++
++        if (!tcg_enabled() || machine->smp.max_cpus != 1 ||
++            (machine->numa_state && machine->numa_state->num_nodes != 0) ||
++            resident < 16 * MiB || total <= resident || total > GiB ||
++            !QEMU_IS_ALIGNED(total, 4096) ||
++            !QEMU_IS_ALIGNED(resident, 4096) || !machine->ram ||
++            machine->ram_slots || machine->maxram_size != resident) {
++            error_report("paged-ram requires one TCG CPU, at least 16 MiB resident RAM, "
++                         "a larger page-aligned total of at most 1 GiB, "
++                         "without NUMA, memory slots or separate maxmem");
++            exit(EXIT_FAILURE);
++        }
++
++        /*
++         * Keep the linear RAM offsets used by the PC split aliases and
++         * the i440FX PAM shadow regions. Keep both firmware scratch areas
++         * resident: conventional memory and SeaBIOS's high-memory workspace.
++         */
++        cold = ctr_paged_ram_create(owner, total - resident, &error_fatal);
++        combined = g_new(MemoryRegion, 1);
++        memory_region_init(combined, owner, "pc.paged-ram", total);
++        low = g_new(MemoryRegion, 1);
++        memory_region_init_alias(low, owner, "pc.resident-low", machine->ram,
++                                 0, low_size);
++        high = g_new(MemoryRegion, 1);
++        memory_region_init_alias(high, owner, "pc.resident-high", machine->ram,
++                                 low_size, high_size);
++        memory_region_add_subregion(combined, 0, low);
++        memory_region_add_subregion(combined, low_size, cold);
++        memory_region_add_subregion(combined, total - high_size, high);
++        machine->ram = combined;
++        machine->ram_size = total;
++        machine->maxram_size = total;
++    }
++#endif
++
+     /*
+      * Calculate ram split, for memory below and above 4G.  It's a bit
+      * complicated for backward compatibility reasons ...
+diff --git a/include/hw/i386/pc.h b/include/hw/i386/pc.h
+index 14ee062..f3aafed 100644
+--- a/include/hw/i386/pc.h
++++ b/include/hw/i386/pc.h
+@@ -40,6 +40,9 @@ typedef struct PCMachineState {
+
+     /* Configuration options: */
+     uint64_t max_ram_below_4g;
++#ifdef CONFIG_CTRBOOT
++    uint64_t paged_ram_size;
++#endif
+     OnOffAuto vmport;
+     SmbiosEntryPointType smbios_entry_point_type;
+     const char *south_bridge;

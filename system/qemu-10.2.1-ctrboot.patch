@@ -1,0 +1,340 @@
+--- a/configure
++++ b/configure
+@@ -343,7 +343,10 @@
+ EOF
+ }
+ 
+-if check_define __linux__ ; then
++if check_define __CTRBOOT__ ; then
++  host_os=ctrboot
++  cross_compile="yes"
++elif check_define __linux__ ; then
+   host_os=linux
+ elif check_define _WIN32 ; then
+   host_os=windows
+@@ -1883,6 +1886,9 @@
+       fi
+   fi
+ 
++  if test "$host_os" = ctrboot; then
++    echo "ctrboot_libdir = $(meson_quote "$CTRBOOT_LIBDIR")" >> $cross
++  fi
+   echo "[built-in options]" >> $cross
+   echo "c_args = [$(meson_quote $CFLAGS $EXTRA_CFLAGS)]" >> $cross
+   echo "cpp_args = [$(meson_quote $CXXFLAGS $EXTRA_CXXFLAGS)]" >> $cross
+--- a/meson.build
++++ b/meson.build
+@@ -824,7 +824,13 @@
+ #####################################
+ 
+ libm = cc.find_library('m', required: false)
+-threads = dependency('threads')
++ctrboot_libdirs = []
++if host_os == 'ctrboot'
++  ctrboot_libdirs = [meson.get_external_property('ctrboot_libdir')]
++  threads = cc.find_library('ctrboot-thread', dirs: ctrboot_libdirs, required: true)
++else
++  threads = dependency('threads')
++endif
+ util = cc.find_library('util', required: false)
+ winmm = []
+ socket = []
+@@ -1364,7 +1370,7 @@
+ spice_headers = spice.partial_dependency(compile_args: true, includes: true)
+ 
+ rt = not_found
+-if host_os != 'windows'
++if host_os not in ['windows', 'ctrboot']
+   have_shm_open = cc.has_function('shm_open')
+   if not have_shm_open
+     rt = cc.find_library('rt', required: true)
+@@ -2075,7 +2081,7 @@
+   fdt_opt = 'system'
+ endif
+ if fdt_opt in ['enabled', 'system'] or (fdt_opt == 'auto' and have_system)
+-  fdt = cc.find_library('fdt', required: fdt_opt == 'system')
++  fdt = cc.find_library('fdt', dirs: ctrboot_libdirs, required: fdt_opt == 'system')
+   if fdt.found() and cc.links('''
+      #include <libfdt.h>
+      #include <libfdt_env.h>
+@@ -2459,6 +2465,7 @@
+ config_host_data.set('CONFIG_FUZZ', get_option('fuzzing'))
+ config_host_data.set('CONFIG_GCOV', get_option('b_coverage'))
+ config_host_data.set('CONFIG_LIBUDEV', libudev.found())
++config_host_data.set('CONFIG_CTRBOOT', host_os == 'ctrboot')
+ config_host_data.set('CONFIG_LINUX', host_os == 'linux')
+ config_host_data.set('CONFIG_POSIX', host_os != 'windows')
+ config_host_data.set('CONFIG_WIN32', host_os == 'windows')
+@@ -4434,13 +4441,49 @@
+       exe_name += '-unsigned'
+     endif
+ 
+-    emulator = executable(exe_name, exe['sources'],
++    exe_sources = exe['sources']
++    exe_link_args = link_args
++    exe_link_depends = [block_syms, qemu_syms]
++    exe_includes = []
++    if host_os == 'ctrboot' and exe_name in ['qemu-system-arm', 'qemu-system-riscv32']
++      c_args = c_args + ['-DCTRBOOT_QEMU_NAME="' + exe_name + '"']
++
++      ctrboot_layout = files('ctrboot/system/host/Payload.ld')
++      exe_sources += files(
++        'ctrboot/platform/arm11/Start.S',
++        'ctrboot/platform/arm11/Display.c',
++        'ctrboot/platform/arm11/SdFat.c',
++        'ctrboot/config/diagnostic.c',
++        'ctrboot/system/host/Boot.c',
++        'ctrboot/system/host/Main.c',
++        'ctrboot/system/host/Clock.c',
++        'ctrboot/system/host/Multicore.c',
++        'ctrboot/system/host/Secondary.S',
++        'ctrboot/system/host/Files.c',
++        'ctrboot/system/host/Directory.c',
++        'ctrboot/system/host/Identity.c',
++        'ctrboot/system/host/Memory.c',
++        'ctrboot/system/host/L2Cache.c',
++        'ctrboot/system/host/Mapping.c',
++        'ctrboot/system/host/NewlibLocks.c',
++        'ctrboot/system/host/Process.c',
++      )
++      exe_includes = include_directories('ctrboot/include',
++        'ctrboot/platform/arm11', 'ctrboot/config', 'ctrboot/system/host',
++        'ctrboot/system/thread')
++      exe_link_args += ['-nostartfiles',
++        '-Wl,--gc-sections,-u,__getreent,-z,noexecstack,-T,' + ctrboot_layout[0].full_path()]
++      exe_link_depends += ctrboot_layout
++    endif
++
++    emulator = executable(exe_name, exe_sources,
+                install: true,
+                c_args: c_args,
+                dependencies: arch_deps + exe['dependencies'],
+                objects: lib.extract_all_objects(recursive: true),
+-               link_depends: [block_syms, qemu_syms],
+-               link_args: link_args,
++               include_directories: exe_includes,
++               link_depends: exe_link_depends,
++               link_args: exe_link_args,
+                win_subsystem: exe['win_subsystem'])
+ 
+     if host_os == 'darwin'
+--- a/chardev/meson.build
++++ b/chardev/meson.build
+@@ -9,10 +9,14 @@
+   'char-ringbuf.c',
+   'char-serial.c',
+   'char-socket.c',
+-  'char-stdio.c',
+   'char-udp.c',
+   'char.c',
+ ))
++if host_os == 'ctrboot'
++  chardev_ss.add(files('../ctrboot/system/host/Char.c'))
++else
++  chardev_ss.add(files('char-stdio.c'))
++endif
+ if host_os == 'windows'
+   chardev_ss.add(files(
+     'char-console.c',
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -74,6 +74,9 @@
+ {
+     TCGState *s = TCG_STATE(obj);
+ 
++#ifdef CONFIG_CTRBOOT
++    s->mttcg_enabled = ON_OFF_AUTO_OFF;
++#endif
+     /* If debugging enabled, default "auto on", otherwise off. */
+ #if defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_USER_ONLY)
+     s->splitwx_enabled = -1;
+@@ -180,11 +183,15 @@
+     TCGState *s = TCG_STATE(obj);
+ 
+     if (strcmp(value, "multi") == 0) {
++#ifdef CONFIG_CTRBOOT
++        error_setg(errp, "This host has no cross-core TCG cache coherence");
++#else
+         if (icount_enabled()) {
+             error_setg(errp, "No MTTCG when icount is enabled");
+         } else {
+             s->mttcg_enabled = ON_OFF_AUTO_ON;
+         }
++#endif
+     } else if (strcmp(value, "single") == 0) {
+         s->mttcg_enabled = ON_OFF_AUTO_OFF;
+     } else {
+--- a/util/mmap-alloc.c
++++ b/util/mmap-alloc.c
+@@ -81,6 +81,26 @@
+     return qemu_real_host_page_size();
+ }
+ 
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++
++void *qemu_ram_mmap(int fd, size_t size, size_t align,
++                   uint32_t qemu_map_flags, off_t map_offset)
++{
++    if (qemu_map_flags & ~(QEMU_MAP_SHARED | QEMU_MAP_READONLY) ||
++        (fd >= 0 && (qemu_map_flags & QEMU_MAP_SHARED))) {
++        errno = ENOTSUP;
++        return MAP_FAILED;
++    }
++    void *ptr = ctr_host_copy_mapping(fd, map_offset, size, align);
++    return ptr ? ptr : MAP_FAILED;
++}
++
++void qemu_ram_munmap(int fd, void *ptr, size_t size)
++{
++    ctr_host_free_pages(ptr);
++}
++#else
+ #define OVERCOMMIT_MEMORY_PATH "/proc/sys/vm/overcommit_memory"
+ static bool map_noreserve_effective(int fd, uint32_t qemu_map_flags)
+ {
+@@ -301,3 +321,4 @@
+         munmap(ptr, size + mmap_guard_pagesize(fd));
+     }
+ }
++#endif /* CONFIG_CTRBOOT */
+--- a/tcg/arm/tcg-target.c.inc
++++ b/tcg/arm/tcg-target.c.inc
+@@ -1408,2 +1408,6 @@ static TCGLabelQemuLdst *prepare_host_addr(TCGContext *s, HostAddress *h,
+     h->aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, false);
++#ifdef CONFIG_CTRBOOT
++    /* Unaligned host accesses can fault when the ARM11 MMU is disabled. */
++    h->aa.align = MAX(h->aa.align, opc & MO_SIZE);
++#endif
+     a_mask = (1 << h->aa.align) - 1;
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -34,6 +34,9 @@
+ #include "exec/translation-block.h"
+ #include "tcg-internal.h"
+ #include "host/cpuinfo.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/Host.h"
++#endif
+ 
+ 
+ /*
+@@ -496,7 +499,23 @@
+   (DEFAULT_CODE_GEN_BUFFER_SIZE_1 < MAX_CODE_GEN_BUFFER_SIZE \
+    ? DEFAULT_CODE_GEN_BUFFER_SIZE_1 : MAX_CODE_GEN_BUFFER_SIZE)
+ 
+-#ifdef USE_STATIC_CODE_GEN_BUFFER
++#ifdef CONFIG_CTRBOOT
++static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
++{
++    if (splitwx > 0) {
++        error_setg(errp, "jit split-wx not supported on this host");
++        return -1;
++    }
++    void *buf = ctr_host_alloc_pages(size, qemu_real_host_page_size());
++    if (!buf) {
++        error_setg_errno(errp, errno, "allocate %zu bytes for jit buffer", size);
++        return -1;
++    }
++    region.start_aligned = buf;
++    region.total_size = size;
++    return PROT_READ | PROT_WRITE | PROT_EXEC;
++}
++#elif defined(USE_STATIC_CODE_GEN_BUFFER)
+ static uint8_t static_code_gen_buffer[DEFAULT_CODE_GEN_BUFFER_SIZE]
+     __attribute__((aligned(CODE_GEN_ALIGN)));
+ 
+@@ -753,6 +772,11 @@
+     int have_prot, need_prot;
+ 
+     /* Size the buffer.  */
++#ifdef CONFIG_CTRBOOT
++    if (tb_size == 0) {
++        tb_size = 8 * MiB;
++    }
++#endif
+     if (tb_size == 0) {
+         size_t phys_mem = qemu_get_host_physmem();
+         if (phys_mem == 0) {
+@@ -844,10 +868,12 @@
+                 exit(1);
+             }
+         }
++#ifndef CONFIG_CTRBOOT
+         if (have_prot != 0) {
+             /* Guard pages are nice for bug detection but are not essential. */
+             (void)qemu_mprotect_none(end, page_size);
+         }
++#endif
+     }
+ 
+     tcg_region_trees_init();
+--- a/util/memalign.c
++++ b/util/memalign.c
+@@ -25,6 +25,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include <malloc.h>
++#endif
+ #include "qemu/host-utils.h"
+ #include "qemu/memalign.h"
+ #include "trace.h"
+@@ -59,7 +62,7 @@
+     ptr = _aligned_malloc(size, alignment);
+ #elif defined(CONFIG_VALLOC)
+     ptr = valloc(size);
+-#elif defined(CONFIG_MEMALIGN)
++#elif defined(CONFIG_MEMALIGN) || defined(CONFIG_CTRBOOT)
+     ptr = memalign(alignment, size);
+ #else
+     #error No function to allocate aligned memory available
+--- a/util/oslib-posix.c
++++ b/util/oslib-posix.c
+@@ -27,7 +27,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifndef CONFIG_CTRBOOT
+ #include <termios.h>
++#endif
+ 
+ #include <glib/gprintf.h>
+ 
+@@ -320,6 +322,7 @@
+     return get_relocated_path(CONFIG_QEMU_LOCALSTATEDIR);
+ }
+ 
++#ifndef CONFIG_CTRBOOT
+ void qemu_set_tty_echo(int fd, bool echo)
+ {
+     struct termios tty;
+@@ -334,6 +337,7 @@
+ 
+     tcsetattr(fd, TCSANOW, &tty);
+ }
++#endif
+ 
+ #ifdef CONFIG_LINUX
+ static void sigbus_handler(int signal, siginfo_t *siginfo, void *ctx)
+--- a/util/main-loop.c
++++ b/util/main-loop.c
+@@ -40,7 +40,7 @@
+ #include <sys/wait.h>
+ #endif
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(CONFIG_CTRBOOT)
+ 
+ /* If we have signalfd, we mask out the signals we want to handle and then
+  * use signalfd to listen for them.  We rely on whatever the current signal
+@@ -124,7 +124,7 @@
+     return 0;
+ }
+ 
+-#else /* _WIN32 */
++#else /* no host signalfd */
+ 
+ static int qemu_signal_init(Error **errp)
+ {

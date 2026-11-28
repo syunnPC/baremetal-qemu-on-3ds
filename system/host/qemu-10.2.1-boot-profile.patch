@@ -1,0 +1,74 @@
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -19,4 +19,8 @@
+
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/BootProfile.h"
++#include "ctrboot/system/host/Host.h"
++#endif
+ #ifdef CONFIG_CTRBOOT
+ #include "ctrboot/system/thread/Thread.h"
+@@ -1049,5 +1053,14 @@
+     init_delay_params(&sc, cpu);
+
++#ifdef CONFIG_CTRBOOT
++    bool profile = ctr_boot_profile_active();
++    uint64_t start_ns = profile ? ctr_host_monotonic_ns() : 0;
++#endif
+     ret = cpu_exec_setjmp(cpu, &sc);
++#ifdef CONFIG_CTRBOOT
++    if (profile) {
++        ctr_boot_profile_cpu(ctr_host_monotonic_ns() - start_ns);
++    }
++#endif
+
+     cpu_exec_exit(cpu);
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -19,4 +19,8 @@
+
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/host/BootProfile.h"
++#include "ctrboot/system/host/Host.h"
++#endif
+
+ #include "trace.h"
+@@ -323,5 +327,14 @@
+     trace_translate_block(tb, s.pc, tb->tc.ptr);
+
++#ifdef CONFIG_CTRBOOT
++    bool profile = ctr_boot_profile_active();
++    uint32_t start_ticks = profile ? ctr_host_watchdog_counter() : 0;
++#endif
+     gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++#ifdef CONFIG_CTRBOOT
++    if (profile) {
++        ctr_boot_profile_record(CtrBootTranslate, start_ticks - ctr_host_watchdog_counter());
++    }
++#endif
+     if (unlikely(gen_code_size < 0)) {
+         switch (gen_code_size) {
+--- a/meson.build
++++ b/meson.build
+@@ -4460,4 +4460,5 @@
+         'ctrboot/system/host/Main.c',
+         'ctrboot/system/host/Clock.c',
++        'ctrboot/system/host/BootProfile.c',
+         'ctrboot/system/host/Multicore.c',
+         'ctrboot/system/host/Secondary.S',
+--- a/qapi/ui.json
++++ b/qapi/ui.json
+@@ -1488,9 +1488,10 @@
+ # @keyboard: Reserve the lower LCD for an on-screen keyboard.
+ #     Incompatible with stacked (default: off).
++# @profile: Show boot timings with SELECT (requires keyboard).
+ #
+ # Since: 10.2
+ ##
+ { 'struct': 'DisplayCtrboot',
+-  'data': { '*stacked': 'bool', '*keyboard': 'bool' },
++  'data': { '*stacked': 'bool', '*keyboard': 'bool', '*profile': 'bool' },
+   'if': 'CONFIG_CTRBOOT' }
+

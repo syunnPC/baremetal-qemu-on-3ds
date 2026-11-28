@@ -1,0 +1,206 @@
+--- a/meson.build
++++ b/meson.build
+@@ -32,6 +32,7 @@
+ endif
+ 
+ host_system = host_machine.system()
++ctrboot_core = host_system == 'ctrboot'
+ 
+ if host_system == 'darwin'
+   ios_test_code = '''#include <TargetConditionals.h>
+@@ -1269,7 +1270,7 @@
+ if cc.get_id() == 'msvc' or cc.get_id() == 'clang-cl'
+   ssizet_size = cc.sizeof('SSIZE_T', prefix : '#include <BaseTsd.h>')
+ else
+-  ssizet_size = cc.sizeof('ssize_t')
++  ssizet_size = cc.sizeof('ssize_t', prefix: '#include <sys/types.h>')
+ endif
+ 
+ # Some platforms (Apple) hard-code int64_t to long long instead of
+@@ -1711,6 +1712,9 @@
+   [ 'POLLNVAL', 'g_pollnval', 32 ],
+ ]
+ 
++if ctrboot_core
++  glib_conf.set('HAVE_POLL', 1)
++endif
+ if has_syspoll and has_systypes
+   foreach d : poll_defines
+     val = cc.compute_int(d[0], prefix: poll_includes)
+@@ -1747,10 +1751,18 @@
+   [ 'MSG_PEEK', 'g_msg_peek' ],
+   [ 'MSG_DONTROUTE', 'g_msg_dontroute' ],
+ ]
+-foreach d : inet_defines
+-  val = cc.compute_int(d[0], prefix: inet_includes)
+-  glibconfig_conf.set(d[1], val)
+-endforeach
++if ctrboot_core
++  # The socket values are public ABI; the CTR host only builds GLib core, not GIO.
++  foreach d : [['g_af_unix', 1], ['g_af_inet', 2], ['g_af_inet6', 10],
++               ['g_msg_oob', 1], ['g_msg_peek', 2], ['g_msg_dontroute', 4]]
++    glibconfig_conf.set(d[0], d[1])
++  endforeach
++else
++  foreach d : inet_defines
++    val = cc.compute_int(d[0], prefix: inet_includes)
++    glibconfig_conf.set(d[1], val)
++  endforeach
++endif
+ 
+ # We need to decide at configure time if GLib will use real atomic
+ # operations ("lock free") or emulated ones with a mutex.  This is
+@@ -1810,7 +1822,11 @@
+   glibconfig_conf.set('g_threads_impl_def', 'WIN32')
+   glib_conf.set('THREADS_WIN32', 1)
+ else
+-  thread_dep = dependency('threads')
++  if ctrboot_core
++    thread_dep = declare_dependency(link_args: ['-lctrboot-thread'])
++  else
++    thread_dep = dependency('threads')
++  endif
+   threads_implementation = 'posix'
+   pthread_prefix = '''
+       #ifndef _GNU_SOURCE
+@@ -1979,6 +1995,7 @@
+ endif
+ 
+ libm = cc.find_library('m', required : false)
++if not ctrboot_core
+ libffi_dep = dependency('libffi', version : '>= 3.0.0', fallback : ['libffi', 'ffi_dep'])
+ 
+ # Don't use the bundled ZLib sources until we are sure that we can't find it on
+@@ -1996,6 +2013,8 @@
+   if not libz_dep.found() or not cc.has_header('zlib.h')
+     libz_dep = subproject('zlib').get_variable('zlib_dep')
+   endif
++endif
++
+ endif
+ 
+ # First check in libc, fallback to libintl, and as last chance build
+@@ -2290,6 +2309,11 @@
+ pkg = import('pkgconfig')
+ windows = import('windows')
+ subdir('glib')
++if ctrboot_core
++  install_headers('gmodule/gmodule.h', subdir: 'glib-2.0')
++  configure_file(output : 'config.h', configuration : glib_conf)
++  subdir_done()
++endif
+ subdir('gobject')
+ subdir('gthread')
+ subdir('gmodule')
+--- a/glib/gfileutils.c
++++ b/glib/gfileutils.c
+@@ -463,7 +463,7 @@
+     {
+       struct stat s;
+ 
+-      if ((lstat (filename, &s) == 0) && S_ISLNK (s.st_mode))
++      if ((g_lstat (filename, &s) == 0) && S_ISLNK (s.st_mode))
+         return TRUE;
+     }
+   
+--- a/glib/gstdio.c
++++ b/glib/gstdio.c
+@@ -1732,6 +1732,9 @@
+ 
+   errno = save_errno;
+   return retval;
++#elif defined (__CTRBOOT__)
++  errno = EROFS;
++  return -1;
+ #else
+   return utime (filename, utb);
+ #endif
+--- a/glib/gtestutils.c
++++ b/glib/gtestutils.c
+@@ -31,7 +31,7 @@
+ #include <string.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+-#ifdef HAVE_SYS_RESOURCE_H
++#if defined(HAVE_SYS_RESOURCE_H) && !defined(__CTRBOOT__)
+ #include <sys/resource.h>
+ #endif
+ #ifdef G_OS_WIN32
+@@ -1153,7 +1153,7 @@
+            * tests spawn a *lot* of them.  Avoid spamming system crash
+            * collection programs such as systemd-coredump and abrt.
+            */
+-#ifdef HAVE_SYS_RESOURCE_H
++#if defined(HAVE_SYS_RESOURCE_H) && !defined(__CTRBOOT__)
+           {
+             struct rlimit limit = { 0, 0 };
+             (void) setrlimit (RLIMIT_CORE, &limit);
+@@ -3358,7 +3358,7 @@
+        * tests spawn a *lot* of them.  Avoid spamming system crash
+        * collection programs such as systemd-coredump and abrt.
+        */
+-#ifdef HAVE_SYS_RESOURCE_H
++#if defined(HAVE_SYS_RESOURCE_H) && !defined(__CTRBOOT__)
+       {
+         struct rlimit limit = { 0, 0 };
+         (void) setrlimit (RLIMIT_CORE, &limit);
+--- a/glib/giounix.c
++++ b/glib/giounix.c
+@@ -186,8 +186,8 @@
+   GIOUnixChannel *unix_channel = (GIOUnixChannel *)channel;
+   gssize result;
+ 
+-  if (count > SSIZE_MAX) /* At least according to the Debian manpage for read */
+-    count = SSIZE_MAX;
++  if (count > G_MAXSSIZE) /* At least according to the Debian manpage for read */
++    count = G_MAXSSIZE;
+ 
+  retry:
+   result = read (unix_channel->fd, buf, count);
+--- a/glib/meson.build
++++ b/glib/meson.build
+@@ -389,7 +389,7 @@
+ 
+ pkg.generate(libglib,
+   libraries : [libintl_deps],
+-  libraries_private : [osx_ldflags, win32_ldflags],
++  libraries_private : [osx_ldflags, win32_ldflags] + (ctrboot_core ? libiconv + [thread_dep] : []),
+   subdirs : ['glib-2.0'],
+   extra_cflags : ['-I${libdir}/glib-2.0/include'] + win32_cflags,
+   variables : ['bindir=' + join_paths('${prefix}', get_option('bindir')),
+@@ -405,6 +405,10 @@
+ 
+ if meson.version().version_compare('>=0.54.0')
+   meson.override_dependency('glib-2.0', libglib_dep)
++endif
++
++if ctrboot_core
++  subdir_done()
+ endif
+ 
+ # On Windows, glib needs a spawn helper for g_spawn* API
+--- a/subprojects/proxy-libintl/meson.build
++++ b/subprojects/proxy-libintl/meson.build
+@@ -7,21 +7,9 @@
+ 
+ install_headers('libintl.h')
+ 
+-intl_shr = shared_library('intl',
+-  'libintl.c',
++intl_lib = library('intl', 'libintl.c',
+   c_args: ['-DSTUB_ONLY'],
+   install : true)
+ 
+-intl_sta = static_library ('intl',
+-  objects: intl_shr.extract_all_objects(),
+-  c_args: ['-DSTUB_ONLY'],
+-  install : true)
+-
+-if get_option('default_library') == 'static'
+-  intl_lib = intl_sta
+-else
+-  intl_lib = intl_shr
+-endif
+-
+ intl_dep = declare_dependency(link_with : intl_lib,
+   include_directories : include_directories('.'))

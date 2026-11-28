@@ -1,0 +1,19 @@
+libfdt (dtc 1.7.2)
+
+fdt.c, fdt_check.c, fdt_ro.c, fdt_rw.c, fdt_strerror.c, fdt_sw.c, fdt_wip.c, libfdt.h, libfdt_internal.h
+Copyright (C) 2006 David Gibson, IBM Corporation.
+
+fdt.h, libfdt_env.h
+Copyright (C) 2006 David Gibson, IBM Corporation.
+Copyright 2012 Kim Phillips, Freescale Semiconductor.
+
+fdt_addresses.c
+Copyright (C) 2014 David Gibson <david@gibson.dropbear.id.au>
+Copyright (C) 2018 embedded brains GmbH
+
+fdt_empty_tree.c
+Copyright (C) 2012 David Gibson, IBM Corporation.
+
+fdt_overlay.c
+Copyright (C) 2016 Free Electrons
+Copyright (C) 2016 NextThing Co.

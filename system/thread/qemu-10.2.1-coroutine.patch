@@ -1,0 +1,39 @@
+--- a/meson.build
++++ b/meson.build
+@@ -519,7 +519,9 @@
+ # For POSIX prefer ucontext, but it's not always possible. The fallback
+ # is sigcontext.
+ supported_backends = []
+-if host_os == 'windows'
++if host_os == 'ctrboot'
++  supported_backends += ['ctrboot']
++elif host_os == 'windows'
+   supported_backends += ['windows']
+ elif host_os == 'emscripten'
+   supported_backends += ['wasm']
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -34,7 +34,7 @@
+ option('trace_file', type: 'string', value: 'trace',
+        description: 'Trace file prefix for simple backend')
+ option('coroutine_backend', type: 'combo',
+-       choices: ['ucontext', 'sigaltstack', 'windows', 'wasm', 'auto'],
++       choices: ['ucontext', 'sigaltstack', 'windows', 'wasm', 'ctrboot', 'auto'],
+        value: 'auto', description: 'coroutine backend to use')
+ option('gdb', type: 'string', value: '',
+        description: 'Path to GDB')
+--- a/util/meson.build
++++ b/util/meson.build
+@@ -85,7 +85,11 @@
+   util_ss.add(files('base64.c'))
+   util_ss.add(files('main-loop.c'))
+   util_ss.add(files('qemu-coroutine.c', 'qemu-coroutine-lock.c', 'qemu-coroutine-io.c'))
+-  util_ss.add(files(f'coroutine-@coroutine_backend@.c'))
++  if coroutine_backend == 'ctrboot'
++    util_ss.add(files('../ctrboot/system/thread/Coroutine.c'))
++  else
++    util_ss.add(files(f'coroutine-@coroutine_backend@.c'))
++  endif
+   util_ss.add(files('thread-pool.c', 'qemu-timer.c'))
+ endif
+ if have_block or have_ga or have_user

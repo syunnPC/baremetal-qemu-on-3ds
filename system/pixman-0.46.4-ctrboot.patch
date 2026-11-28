@@ -1,0 +1,95 @@
+--- a/meson.build
++++ b/meson.build
+@@ -464,7 +464,7 @@ if dep_png.found()
+   config.set('HAVE_LIBPNG', 1)
+ endif
+ dep_m = cc.find_library('m', required : false)
+-dep_threads = dependency('threads')
++dep_threads = host_machine.system() == 'ctrboot' ? null_dep : dependency('threads')
+ 
+ # MSVC-style compilers do not come with pthreads, so we must link
+ # to it explicitly, currently pthreads-win32 is supported
+--- a/pixman/pixman-inlines.h
++++ b/pixman/pixman-inlines.h
+@@ -79,6 +79,14 @@
+ 	    *c = size * 2 - *c - 1;
+     }
+     return TRUE;
++}
++
++static force_inline void
++repeat_fixed (pixman_fixed_t *c, int size)
++{
++    int position = *c;
++    repeat (PIXMAN_REPEAT_NORMAL, &position, size);
++    *c = position;
+ }
+ 
+ static force_inline int
+@@ -499,8 +507,8 @@
+ 	max_vy = pixman_int_to_fixed (src_image->bits.height);					\
+ 												\
+ 	/* Clamp repeating positions inside the actual samples */				\
+-	repeat (PIXMAN_REPEAT_NORMAL, &vx, src_width_fixed);					\
+-	repeat (PIXMAN_REPEAT_NORMAL, &vy, max_vy);						\
++	repeat_fixed (&vx, src_width_fixed);					\
++	repeat_fixed (&vy, max_vy);						\
+     }												\
+ 												\
+     if (PIXMAN_REPEAT_ ## repeat_mode == PIXMAN_REPEAT_PAD ||					\
+@@ -524,7 +532,7 @@
+ 	y = pixman_fixed_to_int (vy);								\
+ 	vy += unit_y;										\
+ 	if (PIXMAN_REPEAT_ ## repeat_mode == PIXMAN_REPEAT_NORMAL)				\
+-	    repeat (PIXMAN_REPEAT_NORMAL, &vy, max_vy);						\
++	    repeat_fixed (&vy, max_vy);						\
+ 	if (PIXMAN_REPEAT_ ## repeat_mode == PIXMAN_REPEAT_PAD)					\
+ 	{											\
+ 	    repeat (PIXMAN_REPEAT_PAD, &y, src_image->bits.height);				\
+@@ -792,8 +800,8 @@
+ 					 int32_t *       right_tz,
+ 					 int32_t *       right_pad)
+ {
+-	int width1 = *width, left_pad1, right_pad1;
+-	int width2 = *width, left_pad2, right_pad2;
++	int32_t width1 = *width, left_pad1, right_pad1;
++	int32_t width2 = *width, left_pad2, right_pad2;
+ 
+ 	pad_repeat_get_scanline_bounds (source_image_width, vx, unit_x,
+ 					&width1, &left_pad1, &right_pad1);
+@@ -1138,7 +1146,7 @@
+ 	    while (width_remain > 0)								\
+ 	    {											\
+ 		/* We use src_width_fixed because it can make vx in original source range */	\
+-		repeat (PIXMAN_REPEAT_NORMAL, &vx, src_width_fixed);				\
++		repeat_fixed (&vx, src_width_fixed);				\
+ 												\
+ 		/* Wrap around part */								\
+ 		if (pixman_fixed_to_int (vx) == src_width - 1)					\
+@@ -1165,7 +1173,7 @@
+ 		    if (flags & FLAG_HAVE_NON_SOLID_MASK)					\
+ 			mask += num_pixels;							\
+ 												\
+-		    repeat (PIXMAN_REPEAT_NORMAL, &vx, src_width_fixed);			\
++		    repeat_fixed (&vx, src_width_fixed);			\
+ 		}										\
+ 												\
+ 		/* Normal scanline composite */							\
+--- a/pixman/pixman-region32.c
++++ b/pixman/pixman-region32.c
+@@ -28,6 +28,7 @@
+ 
+ #include "pixman-private.h"
+ 
++#include <inttypes.h>
+ #include <stdlib.h>
+ 
+ typedef pixman_box32_t		box_type_t;
+@@ -45,6 +46,6 @@
+ #define PIXMAN_REGION_MAX INT32_MAX
+ #define PIXMAN_REGION_MIN INT32_MIN
+ 
+-#define PRINT_SPECIFIER "%d"
++#define PRINT_SPECIFIER "%" PRId32
+ 
+ #include "pixman-region.c"

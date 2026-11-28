@@ -1,0 +1,140 @@
+--- a/qapi/ui.json
++++ b/qapi/ui.json
+@@ -1479,6 +1479,22 @@
+   'data'    : { '*grab-mod'   : 'HotKeyMod' } }
+ 
+ ##
++# @DisplayCtrboot:
++#
++# Options for the Nintendo 3DS LCD display.
++#
++# @stacked: Use a single 400x480 guest display spanning both LCDs.
++#     (default: off).
++# @keyboard: Reserve the lower LCD for an on-screen keyboard.
++#     Incompatible with stacked (default: off).
++#
++# Since: 10.2
++##
++{ 'struct': 'DisplayCtrboot',
++  'data': { '*stacked': 'bool', '*keyboard': 'bool' },
++  'if': 'CONFIG_CTRBOOT' }
++
++##
+ # @DisplayType:
+ #
+ # Display (user interface) type.
+@@ -1512,6 +1526,8 @@
+ #     serial console and QEMU monitors.  (Since 4.0)
+ #
+ # @dbus: Start a D-Bus service for the display.  (Since 7.0)
++#
++# @ctrboot: Display graphical output on the Nintendo 3DS LCDs.
+ #
+ # Since: 2.12
+ ##
+@@ -1525,7 +1541,8 @@
+     { 'name': 'curses', 'if': 'CONFIG_CURSES' },
+     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
+     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
+-    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' }
++    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
++    { 'name': 'ctrboot', 'if': 'CONFIG_CTRBOOT' }
+   ]
+ }
+ 
+@@ -1563,7 +1580,8 @@
+       'egl-headless': { 'type': 'DisplayEGLHeadless',
+                         'if': 'CONFIG_OPENGL' },
+       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
+-      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' }
++      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
++      'ctrboot': { 'type': 'DisplayCtrboot', 'if': 'CONFIG_CTRBOOT' }
+   }
+ }
+ 
+--- a/ui/meson.build
++++ b/ui/meson.build
+@@ -22,6 +22,12 @@
+ endif
+ system_ss.add([spice_headers, files('spice-module.c')])
+ system_ss.add(when: spice_protocol, if_true: files('vdagent.c'))
++
++if host_os == 'ctrboot'
++  system_ss.add(files('../ctrboot/system/host/DisplayBackend.c',
++                      '../ctrboot/system/host/Input.c',
++                      '../ctrboot/system/host/Keyboard.c'))
++endif
+ 
+ if host_os == 'linux'
+   system_ss.add(files('input-linux.c', 'udmabuf.c'))
+--- a/hw/display/virtio-gpu-base.c
++++ b/hw/display/virtio-gpu-base.c
+@@ -47,6 +47,10 @@
+     for (i = 0; i < g->conf.max_outputs; i++) {
+         if (g->enabled_output_bitmask & (1 << i)) {
+             dpy_info->pmodes[i].enabled = 1;
++#ifdef CONFIG_CTRBOOT
++            dpy_info->pmodes[i].r.x = cpu_to_le32(g->req_state[i].x);
++            dpy_info->pmodes[i].r.y = cpu_to_le32(g->req_state[i].y);
++#endif
+             dpy_info->pmodes[i].r.width = cpu_to_le32(g->req_state[i].width);
+             dpy_info->pmodes[i].r.height = cpu_to_le32(g->req_state[i].height);
+         }
+--- a/ui/qemu-pixman.c
++++ b/ui/qemu-pixman.c
+@@ -278,6 +278,15 @@
+ {
+ #ifdef WIN32
+     return qemu_win32_map_alloc(size, handle, errp);
++#elif defined(CONFIG_CTRBOOT)
++    /* LCD scanout reads private pixels directly. */
++    void *pixels = g_try_malloc0(size);
++
++    *handle = SHAREABLE_NONE;
++    if (!pixels) {
++        error_setg(errp, "Failed to allocate image");
++    }
++    return pixels;
+ #else
+     return qemu_memfd_alloc(name, size, 0, handle, errp);
+ #endif
+@@ -294,6 +303,8 @@
+     if (err) {
+         error_report_err(err);
+     }
++#elif defined(CONFIG_CTRBOOT)
++    g_free(ptr);
+ #else
+     qemu_memfd_free(ptr, size, handle);
+ #endif
+@@ -304,7 +315,8 @@
+ {
+     qemu_pixman_shareable handle = PTR_TO_SHAREABLE(data);
+     void *ptr = pixman_image_get_data(image);
+-    size_t size = pixman_image_get_height(image) * pixman_image_get_stride(image);
++    size_t size = (size_t)pixman_image_get_height(image) *
++                  pixman_image_get_stride(image);
+ 
+     qemu_pixman_shareable_free(handle, ptr, size);
+ }
+@@ -320,11 +332,19 @@
+                                 Error **errp)
+ {
+     ERRP_GUARD();
+-    size_t size = height * rowstride_bytes;
++    size_t size = (size_t)height * rowstride_bytes;
+     void *bits = NULL;
+ 
+     g_return_val_if_fail(image != NULL, false);
+     g_return_val_if_fail(handle != NULL, false);
++
++#ifdef CONFIG_CTRBOOT
++    if (height <= 0 || rowstride_bytes <= 0 ||
++        (size_t)height > SIZE_MAX / rowstride_bytes) {
++        error_setg(errp, "Invalid image dimensions or stride");
++        return false;
++    }
++#endif
+ 
+     bits = qemu_pixman_shareable_alloc(name, size, handle, errp);
+     if (!bits) {

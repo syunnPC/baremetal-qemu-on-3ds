@@ -1,0 +1,102 @@
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "qemu/qemu-print.h"
+ #include "qapi/error.h"
+ #include "qapi/type-helpers.h"
+@@ -940,6 +943,12 @@
+         int tb_exit = 0;
+ 
+         while (!cpu_handle_interrupt(cpu, &last_tb)) {
++#ifdef CONFIG_CTRBOOT
++            if (cpu->cflags_next_tb == -1 && ctr_thread_guest_timeslice_elapsed()) {
++                cpu->exception_index = EXCP_INTERRUPT;
++                break;
++            }
++#endif
+             TranslationBlock *tb;
+             TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+             s.cflags = cpu->cflags_next_tb;
+--- a/accel/tcg/tcg-accel-ops.c
++++ b/accel/tcg/tcg-accel-ops.c
+@@ -26,6 +26,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "accel/accel-ops.h"
+ #include "accel/accel-cpu-ops.h"
+ #include "system/tcg.h"
+@@ -66,6 +69,10 @@
+ 
+     cflags |= parallel ? CF_PARALLEL : 0;
+     cflags |= icount_enabled() ? CF_USE_ICOUNT : 0;
++#ifdef CONFIG_CTRBOOT
++    /* The scheduler needs the CPU loop between translated blocks. */
++    cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++#endif
+     tcg_cflags_set(cpu, cflags);
+ }
+ 
+@@ -81,6 +88,9 @@
+     cpu_exec_start(cpu);
+     ret = cpu_exec(cpu);
+     cpu_exec_end(cpu);
++#ifdef CONFIG_CTRBOOT
++    ctr_thread_check_timeslice();
++#endif
+ 
+     return ret;
+ }
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -24,6 +24,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "qemu/lockable.h"
+ #include "system/tcg.h"
+ #include "system/replay.h"
+@@ -329,6 +332,9 @@
+ 
+         /* share a single thread for all cpus with TCG */
+         snprintf(thread_name, VCPU_THREAD_NAME_SIZE, "ALL CPUs/TCG");
++#ifdef CONFIG_CTRBOOT
++        ctr_thread_pin_next_to_boot_core();
++#endif
+         qemu_thread_create(cpu->thread, thread_name,
+                            rr_cpu_thread_fn,
+                            cpu, QEMU_THREAD_JOINABLE);
+--- a/accel/tcg/tcg-accel-ops-mttcg.c
++++ b/accel/tcg/tcg-accel-ops-mttcg.c
+@@ -24,6 +24,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_CTRBOOT
++#include "ctrboot/system/thread/Thread.h"
++#endif
+ #include "system/tcg.h"
+ #include "system/replay.h"
+ #include "exec/icount.h"
+@@ -131,6 +134,9 @@
+     snprintf(thread_name, VCPU_THREAD_NAME_SIZE, "CPU %d/TCG",
+              cpu->cpu_index);
+ 
++#ifdef CONFIG_CTRBOOT
++    ctr_thread_pin_next_to_boot_core();
++#endif
+     qemu_thread_create(cpu->thread, thread_name, mttcg_cpu_thread_fn,
+                        cpu, QEMU_THREAD_JOINABLE);
+ }

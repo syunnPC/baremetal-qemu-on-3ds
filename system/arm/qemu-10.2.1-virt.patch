@@ -1,0 +1,435 @@
+--- a/include/hw/arm/virt.h
++++ b/include/hw/arm/virt.h
+@@ -82,6 +82,8 @@
+     VIRT_NVDIMM_ACPI,
+     VIRT_PVTIME,
+     VIRT_ACPI_PCIHP,
++    VIRT_WINRT_EHCI,
++    VIRT_WINRT_SDHCI,
+     VIRT_LOWMEMMAP_LAST,
+ };
+
+@@ -139,7 +141,11 @@
+     DeviceState *platform_bus_dev;
+     FWCfgState *fw_cfg;
+     PFlashCFI01 *flash[2];
++#ifdef CONFIG_CTRBOOT
++    uint64_t flash_size;
++#endif
+     bool secure;
++    bool winrt;
+     bool highmem;
+     bool highmem_compact;
+     bool highmem_cxl;
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -90,6 +90,8 @@
+ #include "hw/virtio/virtio-md-pci.h"
+ #include "hw/virtio/virtio-iommu.h"
+ #include "hw/char/pl011.h"
++#include "hw/sd/sdhci.h"
++#include "system/blockdev.h"
+ #include "hw/cxl/cxl.h"
+ #include "hw/cxl/cxl_host.h"
+ #include "qemu/guest-random.h"
+@@ -194,6 +196,8 @@
+     [VIRT_PVTIME] =             { 0x090a0000, 0x00010000 },
+     [VIRT_SECURE_GPIO] =        { 0x090b0000, 0x00001000 },
+     [VIRT_ACPI_PCIHP] =         { 0x090c0000, ACPI_PCIHP_SIZE },
++    [VIRT_WINRT_EHCI] =         { 0x090c0000, 64 * KiB },
++    [VIRT_WINRT_SDHCI] =        { 0x090d0000, 64 * KiB },
+     [VIRT_MMIO] =               { 0x0a000000, 0x00000200 },
+     /* ...repeating for a total of NUM_VIRTIO_TRANSPORTS, each of that size */
+     [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
+@@ -245,6 +249,8 @@
+     [VIRT_GPIO] = 7,
+     [VIRT_UART1] = 8,
+     [VIRT_ACPI_GED] = 9,
++    [VIRT_WINRT_EHCI] = 11,
++    [VIRT_WINRT_SDHCI] = 12,
+     [VIRT_MMIO] = 16, /* ...to 16 + NUM_VIRTIO_TRANSPORTS - 1 */
+     [VIRT_GIC_V2M] = 48, /* ...to 48 + NUM_GICV2M_SPIS - 1 */
+     [VIRT_SMMU] = 74,    /* ...to 74 + NUM_SMMU_IRQS - 1 */
+@@ -720,7 +726,7 @@
+     acpi_pcihp = object_property_get_bool(OBJECT(dev),
+                                           ACPI_PM_PROP_ACPI_PCIHP_BRIDGE, NULL);
+
+-    if (acpi_pcihp) {
++    if (acpi_pcihp && !vms->winrt) {
+         int pcihp_region_index;
+
+         pcihp_region_index = sysbus_mmio_map_name(sbdev, ACPI_PCIHP_REGION_NAME,
+@@ -1173,6 +1179,50 @@
+     }
+ }
+
++/* Fixed platform controllers used by the AArch32 Windows RT firmware. */
++static void create_winrt_devices(const VirtMachineState *vms)
++{
++    MachineState *ms = MACHINE(vms);
++    const MemMapEntry *ehci = &vms->memmap[VIRT_WINRT_EHCI];
++    const MemMapEntry *sdhci = &vms->memmap[VIRT_WINRT_SDHCI];
++    int usb_irq = vms->irqmap[VIRT_WINRT_EHCI];
++    int sd_irq = vms->irqmap[VIRT_WINRT_SDHCI];
++    g_autofree char *usb_node = g_strdup_printf("/usb@%" PRIx64, ehci->base);
++    g_autofree char *sd_node = g_strdup_printf("/mmc@%" PRIx64, sdhci->base);
++    DeviceState *controller;
++    DriveInfo *drive;
++
++    sysbus_create_simple("platform-ehci-usb", ehci->base,
++                         qdev_get_gpio_in(vms->gic, usb_irq));
++    controller = sysbus_create_simple(TYPE_SYSBUS_SDHCI, sdhci->base,
++                                      qdev_get_gpio_in(vms->gic, sd_irq));
++    drive = drive_get(IF_SD, 0, 0);
++    if (drive) {
++        DeviceState *card = qdev_new(TYPE_SD_CARD);
++
++        qdev_prop_set_drive(card, "drive", blk_by_legacy_dinfo(drive));
++        qdev_realize_and_unref(card, qdev_get_child_bus(controller, "sd-bus"),
++                              &error_fatal);
++    }
++
++    qemu_fdt_add_subnode(ms->fdt, usb_node);
++    qemu_fdt_setprop_string(ms->fdt, usb_node, "compatible", "generic-ehci");
++    qemu_fdt_setprop_sized_cells(ms->fdt, usb_node, "reg",
++                                2, ehci->base, 2, ehci->size);
++    qemu_fdt_setprop_cells(ms->fdt, usb_node, "interrupts",
++                          GIC_FDT_IRQ_TYPE_SPI, usb_irq,
++                          GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++
++    qemu_fdt_add_subnode(ms->fdt, sd_node);
++    qemu_fdt_setprop_string(ms->fdt, sd_node, "compatible", "qemu,sdhci");
++    qemu_fdt_setprop_sized_cells(ms->fdt, sd_node, "reg",
++                                2, sdhci->base, 2, sdhci->size);
++    qemu_fdt_setprop_cells(ms->fdt, sd_node, "interrupts",
++                          GIC_FDT_IRQ_TYPE_SPI, sd_irq,
++                          GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++    qemu_fdt_setprop(ms->fdt, sd_node, "non-removable", NULL, 0);
++}
++
+ static void create_virtio_devices(const VirtMachineState *vms)
+ {
+     int i;
+@@ -1289,12 +1339,21 @@
+                                                        0));
+ }
+
++static hwaddr virt_flash_bank1_base(const VirtMachineState *vms)
++{
++    /* Legacy firmware expects the variable bank at 64 MiB. */
++    hwaddr span = vms->winrt ? base_memmap[VIRT_FLASH].size
++                            : vms->memmap[VIRT_FLASH].size;
++
++    return vms->memmap[VIRT_FLASH].base + span / 2;
++}
++
+ static void virt_flash_map(VirtMachineState *vms,
+                            MemoryRegion *sysmem,
+                            MemoryRegion *secure_sysmem)
+ {
+     /*
+-     * Map two flash devices to fill the VIRT_FLASH space in the memmap.
++     * Map the two flash devices in the VIRT_FLASH address range.
+      * sysmem is the system memory space. secure_sysmem is the secure view
+      * of the system, and the first flash device should be made visible only
+      * there. The second flash device is visible to both secure and nonsecure.
+@@ -1303,10 +1362,11 @@
+      */
+     hwaddr flashsize = vms->memmap[VIRT_FLASH].size / 2;
+     hwaddr flashbase = vms->memmap[VIRT_FLASH].base;
++    hwaddr flashbase1 = virt_flash_bank1_base(vms);
+
+     virt_flash_map1(vms->flash[0], flashbase, flashsize,
+                     secure_sysmem);
+-    virt_flash_map1(vms->flash[1], flashbase + flashsize, flashsize,
++    virt_flash_map1(vms->flash[1], flashbase1, flashsize,
+                     sysmem);
+ }
+
+@@ -1316,6 +1376,7 @@
+ {
+     hwaddr flashsize = vms->memmap[VIRT_FLASH].size / 2;
+     hwaddr flashbase = vms->memmap[VIRT_FLASH].base;
++    hwaddr flashbase1 = virt_flash_bank1_base(vms);
+     MachineState *ms = MACHINE(vms);
+     char *nodename;
+
+@@ -1326,7 +1387,7 @@
+         qemu_fdt_setprop_string(ms->fdt, nodename, "compatible", "cfi-flash");
+         qemu_fdt_setprop_sized_cells(ms->fdt, nodename, "reg",
+                                      2, flashbase, 2, flashsize,
+-                                     2, flashbase + flashsize, 2, flashsize);
++                                     2, flashbase1, 2, flashsize);
+         qemu_fdt_setprop_cell(ms->fdt, nodename, "bank-width", 4);
+         g_free(nodename);
+     } else {
+@@ -1344,11 +1405,11 @@
+         qemu_fdt_setprop_string(ms->fdt, nodename, "secure-status", "okay");
+         g_free(nodename);
+
+-        nodename = g_strdup_printf("/flash@%" PRIx64, flashbase + flashsize);
++        nodename = g_strdup_printf("/flash@%" PRIx64, flashbase1);
+         qemu_fdt_add_subnode(ms->fdt, nodename);
+         qemu_fdt_setprop_string(ms->fdt, nodename, "compatible", "cfi-flash");
+         qemu_fdt_setprop_sized_cells(ms->fdt, nodename, "reg",
+-                                     2, flashbase + flashsize, 2, flashsize);
++                                     2, flashbase1, 2, flashsize);
+         qemu_fdt_setprop_cell(ms->fdt, nodename, "bank-width", 4);
+         g_free(nodename);
+     }
+@@ -1944,6 +2005,10 @@
+         vms->memmap[i] = base_memmap[i];
+     }
+
++#ifdef CONFIG_CTRBOOT
++    vms->memmap[VIRT_FLASH].size = vms->flash_size;
++#endif
++
+     if (ms->ram_slots > ACPI_MAX_RAM_SLOTS) {
+         error_report("unsupported number of memory slots: %"PRIu64,
+                      ms->ram_slots);
+@@ -2248,6 +2313,11 @@
+      */
+     finalize_gic_version(vms);
+
++    if (vms->winrt && vms->secure) {
++        error_report("winrt=on requires the non-secure board layout");
++        exit(1);
++    }
++
+     if (vms->secure) {
+         /*
+          * The Secure view of the world is the same as the NonSecure,
+@@ -2358,7 +2428,8 @@
+         aarch64 &= object_property_get_bool(cpuobj, "aarch64", NULL);
+
+         if (!vms->secure) {
+-            object_property_set_bool(cpuobj, "has_el3", false, NULL);
++            /* Retain the CPU's EL3 interface without adding secure devices. */
++            object_property_set_bool(cpuobj, "has_el3", vms->winrt, NULL);
+         }
+
+         if (!vms->virt && object_property_find(cpuobj, "has_el2")) {
+@@ -2502,6 +2573,10 @@
+                        machine->ram_size, "mach-virt.tag");
+     }
+
++    if (vms->winrt && aarch64) {
++        error_report("winrt=on requires an AArch32 CPU");
++        exit(1);
++    }
+     vms->highmem_ecam &= (!firmware_loaded || aarch64);
+
+     create_rtc(vms);
+@@ -2531,6 +2606,9 @@
+      * no backend is created the transport will just sit harmlessly idle.
+      */
+     create_virtio_devices(vms);
++    if (vms->winrt) {
++        create_winrt_devices(vms);
++    }
+
+     vms->fw_cfg = create_fw_cfg(vms, &address_space_memory);
+     rom_set_fw(vms->fw_cfg);
+@@ -2562,6 +2640,16 @@
+     qemu_add_machine_init_done_notifier(&vms->machine_done);
+ }
+
++static bool virt_get_winrt(Object *obj, Error **errp)
++{
++    return VIRT_MACHINE(obj)->winrt;
++}
++
++static void virt_set_winrt(Object *obj, bool value, Error **errp)
++{
++    VIRT_MACHINE(obj)->winrt = value;
++}
++
+ static bool virt_get_secure(Object *obj, Error **errp)
+ {
+     VirtMachineState *vms = VIRT_MACHINE(obj);
+@@ -2695,6 +2783,37 @@
+     extended_memmap[VIRT_HIGH_PCIE_MMIO].size = size;
+ }
+
++#ifdef CONFIG_CTRBOOT
++static void virt_get_flash_size(Object *obj, Visitor *v,
++                                const char *name, void *opaque,
++                                Error **errp)
++{
++    uint64_t size = VIRT_MACHINE(obj)->flash_size;
++
++    visit_type_size(v, name, &size, errp);
++}
++
++static void virt_set_flash_size(Object *obj, Visitor *v,
++                                const char *name, void *opaque,
++                                Error **errp)
++{
++    uint64_t size;
++
++    if (!visit_type_size(v, name, &size, errp)) {
++        return;
++    }
++    /* Each bank needs an integral number of sectors and a CFI size exponent. */
++    if (!is_power_of_2(size) || size < 2 * VIRT_FLASH_SECTOR_SIZE ||
++        size > base_memmap[VIRT_FLASH].size) {
++        error_setg(errp, "flash-size must be a power of two between "
++                         "512 KiB and 128 MiB");
++        return;
++    }
++
++    VIRT_MACHINE(obj)->flash_size = size;
++}
++#endif
++
+ static bool virt_get_its(Object *obj, Error **errp)
+ {
+     VirtMachineState *vms = VIRT_MACHINE(obj);
+@@ -3337,6 +3456,11 @@
+         NULL, NULL);
+     object_class_property_set_description(oc, "acpi",
+         "Enable ACPI");
++    object_class_property_add_bool(oc, "winrt", virt_get_winrt,
++                                   virt_set_winrt);
++    object_class_property_set_description(oc, "winrt",
++                                          "Enable the AArch32 Windows RT platform layout");
++
+     object_class_property_add_bool(oc, "secure", virt_get_secure,
+                                    virt_set_secure);
+     object_class_property_set_description(oc, "secure",
+@@ -3393,6 +3517,13 @@
+                                           "Set the high memory region size "
+                                           "for PCI MMIO");
+
++#ifdef CONFIG_CTRBOOT
++    object_class_property_add(oc, "flash-size", "size", virt_get_flash_size,
++                              virt_set_flash_size, NULL, NULL);
++    object_class_property_set_description(oc, "flash-size",
++                                          "Set the total size of both flash banks");
++#endif
++
+     object_class_property_add_str(oc, "gic-version", virt_get_gic_version,
+                                   virt_set_gic_version);
+     object_class_property_set_description(oc, "gic-version",
+@@ -3506,6 +3637,9 @@
+
+     vms->irqmap = a15irqmap;
+
++#ifdef CONFIG_CTRBOOT
++    vms->flash_size = base_memmap[VIRT_FLASH].size;
++#endif
+     virt_flash_create(vms);
+
+     vms->oem_id = g_strndup(ACPI_BUILD_APPNAME6, 6);
+--- a/hw/arm/virt-acpi-build.c
++++ b/hw/arm/virt-acpi-build.c
+@@ -141,6 +141,31 @@
+     aml_append(table, scope);
+ }
+
++static void acpi_dsdt_add_winrt_controller(Aml *scope, const char *name,
++                                           const char *hid,
++                                           const MemMapEntry *resource,
++                                           uint32_t irq, bool sd)
++{
++    Aml *device = aml_device(name);
++    Aml *crs = aml_resource_template();
++
++    aml_append(device, aml_name_decl("_HID", aml_string("%s", hid)));
++    aml_append(device, aml_name_decl("_UID", aml_int(0)));
++    aml_append(crs, aml_memory32_fixed(resource->base, resource->size,
++                                       AML_READ_WRITE));
++    aml_append(crs, aml_interrupt(AML_CONSUMER, AML_LEVEL, AML_ACTIVE_HIGH,
++                                   AML_EXCLUSIVE, &irq, 1));
++    aml_append(device, aml_name_decl("_CRS", crs));
++    if (sd) {
++        Aml *card = aml_device("SDMM");
++
++        aml_append(card, aml_name_decl("_ADR", aml_int(0)));
++        aml_append(card, aml_name_decl("_RMV", aml_int(0)));
++        aml_append(device, card);
++    }
++    aml_append(scope, device);
++}
++
+ static void acpi_dsdt_add_pci(Aml *scope, const MemMapEntry *memmap,
+                               uint32_t irq, VirtMachineState *vms)
+ {
+@@ -1044,7 +1069,18 @@
+     virtio_acpi_dsdt_add(scope, memmap[VIRT_MMIO].base, memmap[VIRT_MMIO].size,
+                          (irqmap[VIRT_MMIO] + ARM_SPI_BASE),
+                          0, NUM_VIRTIO_TRANSPORTS);
+-    acpi_dsdt_add_pci(scope, memmap, irqmap[VIRT_PCIE] + ARM_SPI_BASE, vms);
++    if (vms->winrt) {
++        acpi_dsdt_add_winrt_controller(scope, "USB0", "PNP0D20",
++                                       &memmap[VIRT_WINRT_EHCI],
++                                       irqmap[VIRT_WINRT_EHCI] + ARM_SPI_BASE,
++                                       false);
++        acpi_dsdt_add_winrt_controller(scope, "SDC1", "PNP0D40",
++                                       &memmap[VIRT_WINRT_SDHCI],
++                                       irqmap[VIRT_WINRT_SDHCI] + ARM_SPI_BASE,
++                                       true);
++    } else {
++        acpi_dsdt_add_pci(scope, memmap, irqmap[VIRT_PCIE] + ARM_SPI_BASE, vms);
++    }
+     if (vms->acpi_dev) {
+         build_ged_aml(scope, "\\_SB."GED_DEVICE,
+                       HOTPLUG_HANDLER(vms->acpi_dev),
+@@ -1074,32 +1110,34 @@
+
+     aml_append(dsdt, scope);
+
+-    pci0_scope = aml_scope("\\_SB.PCI0");
++    if (!vms->winrt) {
++        pci0_scope = aml_scope("\\_SB.PCI0");
+
+-    aml_append(pci0_scope, build_pci_bridge_edsm());
+-    build_append_pci_bus_devices(pci0_scope, vms->bus);
+-    if (object_property_find(OBJECT(vms->bus), ACPI_PCIHP_PROP_BSEL)) {
+-        build_append_pcihp_slots(pci0_scope, vms->bus);
+-    }
+-
+-    if (vms->acpi_dev) {
+-        bool acpi_pcihp;
++        aml_append(pci0_scope, build_pci_bridge_edsm());
++        build_append_pci_bus_devices(pci0_scope, vms->bus);
++        if (object_property_find(OBJECT(vms->bus), ACPI_PCIHP_PROP_BSEL)) {
++            build_append_pcihp_slots(pci0_scope, vms->bus);
++        }
++
++        if (vms->acpi_dev) {
++            bool acpi_pcihp;
++
++            acpi_pcihp = object_property_get_bool(OBJECT(vms->acpi_dev),
++                                                  ACPI_PM_PROP_ACPI_PCIHP_BRIDGE,
++                                                  NULL);
++
++            if (acpi_pcihp) {
++                build_acpi_pci_hotplug(dsdt, AML_SYSTEM_MEMORY,
++                                       memmap[VIRT_ACPI_PCIHP].base);
++                build_append_pcihp_resources(pci0_scope,
++                                             memmap[VIRT_ACPI_PCIHP].base,
++                                             memmap[VIRT_ACPI_PCIHP].size);
+
+-        acpi_pcihp = object_property_get_bool(OBJECT(vms->acpi_dev),
+-                                              ACPI_PM_PROP_ACPI_PCIHP_BRIDGE,
+-                                              NULL);
+-
+-        if (acpi_pcihp) {
+-            build_acpi_pci_hotplug(dsdt, AML_SYSTEM_MEMORY,
+-                                   memmap[VIRT_ACPI_PCIHP].base);
+-            build_append_pcihp_resources(pci0_scope,
+-                                         memmap[VIRT_ACPI_PCIHP].base,
+-                                         memmap[VIRT_ACPI_PCIHP].size);
+-
+-            build_append_notification_callback(pci0_scope, vms->bus);
++                build_append_notification_callback(pci0_scope, vms->bus);
++            }
+         }
++        aml_append(dsdt, pci0_scope);
+     }
+-    aml_append(dsdt, pci0_scope);
+
+     /* copy AML table into ACPI tables blob */
+     g_array_append_vals(table_data, dsdt->buf->data, dsdt->buf->len);

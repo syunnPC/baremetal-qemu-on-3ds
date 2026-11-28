@@ -1,0 +1,23 @@
+--- a/hw/riscv/virt.c
++++ b/hw/riscv/virt.c
+@@ -95,7 +95,11 @@
+     [VIRT_UART0] =        { 0x10000000,         0x100 },
+     [VIRT_VIRTIO] =       { 0x10001000,        0x1000 },
+     [VIRT_FW_CFG] =       { 0x10100000,          0x18 },
++#ifdef CONFIG_CTRBOOT
++    [VIRT_FLASH] =        { 0x20000000,       8 * MiB },
++#else
+     [VIRT_FLASH] =        { 0x20000000,     0x4000000 },
++#endif
+     [VIRT_IMSIC_M] =      { 0x24000000, VIRT_IMSIC_MAX_SIZE },
+     [VIRT_IMSIC_S] =      { 0x28000000, VIRT_IMSIC_MAX_SIZE },
+     [VIRT_PCIE_ECAM] =    { 0x30000000,    0x10000000 },
+@@ -1189,4 +1193,4 @@
+-    /* Pass seed to RNG */
+-    qemu_guest_getrandom_nofail(rng_seed, sizeof(rng_seed));
+-    qemu_fdt_setprop(ms->fdt, "/chosen", "rng-seed",
+-                     rng_seed, sizeof(rng_seed));
++    if (qemu_guest_getrandom(rng_seed, sizeof(rng_seed), NULL) == 0) {
++        qemu_fdt_setprop(ms->fdt, "/chosen", "rng-seed",
++                         rng_seed, sizeof(rng_seed));
++    }

@@ -1,0 +1,34 @@
+--- a/include/system/os-posix.h
++++ b/include/system/os-posix.h
+@@ -27,12 +27,14 @@
+ #define QEMU_OS_POSIX_H
+ 
+ #include <sys/mman.h>
++#ifndef CONFIG_CTRBOOT
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <arpa/inet.h>
+ #include <netdb.h>
+ #include <sys/un.h>
++#endif
+ 
+ #ifdef CONFIG_SYSMACROS
+ #include <sys/sysmacros.h>
+--- a/include/qemu/sockets.h
++++ b/include/qemu/sockets.h
+@@ -2,6 +2,14 @@
+ 
+ #ifndef QEMU_SOCKETS_H
+ #define QEMU_SOCKETS_H
++
++#ifdef CONFIG_CTRBOOT
++/* Socket-address types in common interfaces do not imply host sockets. */
++struct sockaddr;
++struct sockaddr_in;
++struct sockaddr_storage;
++typedef unsigned int socklen_t;
++#endif
+ 
+ #ifdef _WIN32
+ 

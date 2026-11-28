@@ -1,0 +1,93 @@
+baremetal-qemu-on-3ds — third-party notices
+
+The project license is in LICENSE. QEMU is a trademark of Fabrice Bellard.
+
+Emulator
+
+  QEMU 10.2.1 supplies the ARM and RISC-V system emulators and the TCG
+  code used in the standalone ARM11 target. QEMU 9.2.4 supplies the i386
+  and x86_64 system emulators. QEMU distributes the emulator as a whole
+  under GPL version 2. Its individual source files retain their licenses.
+  The floating-point emulation derives from John R. Hauser's SoftFloat
+  Release 2a. TCG also includes MIT- and BSD-licensed code.
+  Licenses/QEMU-10.2.1/ and Licenses/QEMU-9.2.4/
+  Licenses/QEMU-embedded.txt includes the source-specific notices for
+  SoftFloat, xxHash, Rijndael, code derived from nbdkit and OpenSBI,
+  and other code compiled as part of QEMU.
+  https://download.qemu.org/qemu-10.2.1.tar.xz
+  https://download.qemu.org/qemu-9.2.4.tar.xz
+
+  keycodemapdb supplies QEMU's generated key maps. The database and
+  generated files are available under BSD-3-Clause or GPL-2.0-or-later.
+  Licenses/QEMU-keycodemapdb/
+  https://github.com/qemu/keycodemapdb
+
+Libraries used by the system emulators
+
+  GLib 2.66.8 — GLib core library, LGPL-2.1-or-later. The static GLib
+  archive also contains PCRE 8.31 (BSD-3-Clause).
+  GLib's character tables derive from the Unicode Character Database 13.0.
+  Licenses/GLib/ and Licenses/Unicode/
+  https://download.gnome.org/sources/glib/2.66/glib-2.66.8.tar.xz
+
+  proxy-libintl — libintl interface for GLib, LGPL-2.0-or-later.
+  Copyright (C) 2008 Tor Lillqvist.
+  Licenses/proxy-libintl/
+  https://github.com/frida/proxy-libintl/tree/e792f40de9b2d5c660003276c022ba8d3038fe62
+
+  GNU libiconv 1.18 — character conversion for GLib, LGPL-2.1-or-later.
+  Its libcharset code provides local character set identification.
+  Licenses/libiconv/
+  https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz
+
+  Pixman 0.46.4 — pixel conversion and compositing, MIT and related
+  permissive notices.
+  Licenses/Pixman/
+  https://www.cairographics.org/releases/pixman-0.46.4.tar.xz
+
+  zlib 1.3.1 — compression, zlib license.
+  Licenses/zlib/
+  https://zlib.net/fossils/zlib-1.3.1.tar.gz
+
+  libfdt (dtc 1.7.2) — flattened device trees in the ARM and RISC-V
+  system emulators, BSD-2-Clause or GPL-2.0-or-later.
+  Licenses/libfdt/
+  https://www.kernel.org/pub/software/utils/dtc/dtc-1.7.2.tar.xz
+
+  Newlib 4.5.0.20241231 — the target C and math libraries. Newlib
+  collects the terms and copyright notices for its sources in COPYING.NEWLIB.
+  Licenses/Newlib/
+  https://sourceware.org/pub/newlib/newlib-4.5.0.20241231.tar.gz
+
+  GNU libgcc (Arm GNU Toolchain 14.2.Rel1) — ARM EABI runtime routines. Covered code is
+  GPL-3.0-or-later with the GCC Runtime Library Exception 3.1.
+  Licenses/GCC/
+  https://gcc.gnu.org/
+
+Bootloaders and firmware
+
+  ctrboot supplies BOOTARM.EFI. ctr-uefi supplies the 3DS host firmware.
+  Both projects release their original code under GPL-2.0-or-later.
+  The on-screen keyboard uses glyphs from ctr-uefi's CtrFont.h.
+  Licenses/ctrboot/NOTICE and Licenses/ctr-uefi/NOTICE identify their
+  EDK II components, compiler intrinsics, SD driver and other attributions.
+  https://github.com/syunnPC/ctrboot
+  https://github.com/syunnPC/ctr-uefi
+
+  SeaBIOS and SeaVGABIOS 1.16.3 supply BIOS.BIN and VGABIOS.BIN
+  in the PC tests. The images come from QEMU 9.2.4's pc-bios directory.
+  The firmware uses LGPLv3. Both license texts are in Licenses/SeaBIOS/.
+  https://github.com/coreboot/seabios/tree/a6ed6b701f0a57db0569ab98b0661c12a6ec3ff8
+
+  KVMVAPIC.BIN is the QEMU 9.2.4 x86 option ROM, GPL-2.0-or-later.
+  Copyright 2011 Red Hat, Inc. and/or its affiliates. Written by Avi Kivity.
+  Licenses/QEMU-9.2.4/COPYING
+  https://gitlab.com/qemu-project/qemu/-/blob/v9.2.4/pc-bios/optionrom/kvmvapic.S
+
+  TianoCore EDK II ArmVirtQemu supplies the ARM guest UEFI firmware.
+  The build uses the roms/edk2 sources from QEMU 10.2.1 with local
+  memory, display and ACPI changes. Each firmware image is a separate
+  program with its own license terms.
+  Licenses/EDK-II-ArmVirt/ contains the EDK II and OvmfPkg terms and the
+  notices for OpenSSL, Berkeley SoftFloat, the LZMA SDK and libfdt.
+  https://github.com/tianocore/edk2/tree/4dfdca63a93497203f197ec98ba20e2327e4afe4
